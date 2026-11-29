@@ -4,6 +4,7 @@ import { brethertonFilm, dipFilmOuter, viscosity } from '../src/core/physics.js'
 import { COATINGS } from '../src/core/materials.js';
 import { getPreset } from '../src/core/presets.js';
 import { frameLiquid } from '../src/core/drawn.js';
+import { fitParameter } from '../src/core/calibrate.js';
 
 const oil = { mu0: 0.1, evap0: 0, solids: 1, phiMax: 1, thick: 0, cure: { model: 'none' } };
 
@@ -332,6 +333,22 @@ test('3D view draws the simulated liquid volume in every frame (SAICCS fill/with
     out.push(`${id} ${n} frames, worst ${(worst * 100).toFixed(2)}% (${[...kinds].join('/')}), solids clipping ${(clip * 1e9).toExponential(1)} µL`);
   }
   return out.join('; ');
+});
+
+test('calibration: fitting the dip speed to a measured film recovers the speed that made it (coupon, LLD regime)', async () => {
+  const base = getPreset('coupon_lld');
+  const runAt = (v) => { const s = JSON.parse(JSON.stringify(base)); s.stages[0].speed = v; s.framesPerStage = 1; return simulate(s).metrics.dry.mean; };
+  // "measurement": the film the preset makes at 1 mm/s; search 0.2–5 mm/s for it
+  const measured = runAt(1);
+  const r = await fitParameter({ lo: 0.2, hi: 5, target: measured, evaluate: runAt });
+  assert(r.status === 'converged' && r.runs <= 6, `${r.status} after ${r.runs} runs`);
+  near(r.x, 1, 0.025, 'recovered dip speed');
+  // the sensitivity is the LLD exponent 2/3, lowered a little by drainage during the 10 s drain
+  assert(r.slope > 0.5 && r.slope < 0.7, `d ln h / d ln U = ${r.slope}`);
+  // and a new target: rerunning at the fitted speed reproduces it
+  const r2 = await fitParameter({ lo: 0.2, hi: 5, target: 50, evaluate: runAt });
+  near(runAt(r2.x), 50, 0.01, 'film at the fitted speed');
+  return `measured ${measured.toFixed(2)} µm → ${r.x.toFixed(3)} mm/s in ${r.runs} runs (h ∝ U^${r.slope.toFixed(2)}, LLD 0.67); 50 µm → ${r2.x.toFixed(3)} mm/s in ${r2.runs} runs`;
 });
 
 run();

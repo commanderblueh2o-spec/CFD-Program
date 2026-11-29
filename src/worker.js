@@ -15,6 +15,17 @@ self.onmessage = (e) => {
     } catch (err) {
       self.postMessage({ type: 'error', id, message: err.message || String(err) });
     }
+  } else if (cmd === 'metrics') {
+    // one whole-process run that returns only its summary (calibration search step)
+    try {
+      const res = simulate({ ...e.data.spec, framesPerStage: 1 }, {
+        onProgress: (f, msg) => self.postMessage({ type: 'progress', id, f, msg }),
+      });
+      const m = res.metrics;
+      self.postMessage({ type: 'metrics', id, item: { ok: true, dry: m.dry, coverage: m.coverage, cureMean: m.cureMean, defects: m.defects.map((d) => d.title), wall: res.stats.wallSeconds } });
+    } catch (err) {
+      self.postMessage({ type: 'error', id, message: err.message || String(err) });
+    }
   } else if (cmd === 'sweep') {
     const out = [];
     const specs = e.data.specs;

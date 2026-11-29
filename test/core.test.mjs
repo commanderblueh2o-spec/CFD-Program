@@ -6,6 +6,7 @@ import { makeContext } from '../src/core/processes.js';
 import { FilmSolver } from '../src/core/film.js';
 import { coatingMesh, meshVolume, heldBody } from '../src/core/drawn.js';
 import { diffSpecs, resampleField, diffStats } from '../src/core/compare.js';
+import { fitParameter } from '../src/core/calibrate.js';
 import { COATINGS, SUBSTRATES, contactAngleOWRK } from '../src/core/materials.js';
 import { viscosity, levelingRate, jeffreysDrainage, dipFilmOuter, brethertonFilm, capillaryLength, dipSpeedAt, dipWithdrawTable, dipPositionAt } from '../src/core/physics.js';
 
@@ -544,6 +545,34 @@ test('cached Arrhenius viscosity factor matches viscosity() exactly as the film 
     }
   }
   return `${checked} cell viscosities identical`;
+});
+
+test('calibration search: power laws converge in a few runs; out-of-range, flat and failed runs are reported', async () => {
+  // a film law h = a·x^p in ln–ln is linear, so the first secant step lands on the answer
+  const law = (x) => 3 * Math.pow(x, 2 / 3);
+  const r = await fitParameter({ lo: 0.1, hi: 100, target: law(2.5), evaluate: law, tol: 1e-3 });
+  assert(r.status === 'converged' && r.runs <= 3, `power law: ${r.status} after ${r.runs} runs`);
+  near(r.x, 2.5, 1e-3, 'fitted x'); near(r.slope, 2 / 3, 1e-6, 'sensitivity exponent');
+  // decreasing, curved response (evaporation-limited film ~ 1/(E + E0)), async evaluate
+  const evap = async (E) => 40 / (E + 0.3);
+  const r2 = await fitParameter({ lo: 0.05, hi: 20, target: 5, evaluate: evap, tol: 0.005 });
+  assert(r2.status === 'converged' && r2.runs <= 8, `decreasing: ${r2.status} after ${r2.runs} runs`);
+  near(r2.x, 7.7, 0.006, 'fitted E'); assert(r2.slope < 0, 'negative sensitivity');
+  // linear scale (temperature in °C), exponential cure-like response
+  const r3 = await fitParameter({ lo: 20, hi: 90, log: false, target: 50, evaluate: (T) => 5 * Math.exp(0.04 * T), tol: 1e-3 });
+  near(r3.x, Math.log(10) / 0.04, 2e-3, 'linear-scale fit'); near(r3.slope, 0.04, 1e-6, 'd ln y / dx');
+  // target beyond the range: no extra runs, says which way to widen it
+  const r4 = await fitParameter({ lo: 0.1, hi: 1, target: 50, evaluate: law });
+  assert(r4.status === 'outOfRange' && r4.runs === 2 && /higher/.test(r4.message), r4.message);
+  // a setting the result does not depend on (withdraw rate above the drainage plateau)
+  const r5 = await fitParameter({ lo: 1, hi: 10, target: 2, evaluate: (q) => 1.28 * (1 + 0.001 * Math.log(q)) });
+  assert(r5.status === 'outOfRange' && /barely changes/.test(r5.message), r5.message);
+  // a failing run stops the search with its message
+  const r6 = await fitParameter({ lo: 1, hi: 10, target: 2, evaluate: (q) => { if (q > 5) throw new Error('solver diverged'); return q; } });
+  assert(r6.status === 'failed' && /diverged/.test(r6.message), r6.message);
+  let bad = false; try { await fitParameter({ lo: 1, hi: 1, target: 2, evaluate: law }); } catch { bad = true; }
+  assert(bad, 'an empty range is rejected');
+  return `x^2/3: ${r.runs} runs; 1/(E+E0): ${r2.runs} runs; exp(T): ${r3.runs} runs`;
 });
 
 run();

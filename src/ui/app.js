@@ -11,6 +11,7 @@ import { LineChart } from './charts.js';
 import { Heatmap } from './heatmap.js';
 import { View3D } from './view3d.js';
 import { diffSpecs, resampleField, diffStats } from '../core/compare.js';
+import { fitParameter, CALIBRATION_TARGETS } from '../core/calibrate.js';
 
 const VERSION = '1.0.0';
 const $ = (s) => document.querySelector(s);
@@ -985,6 +986,10 @@ function sweepParams() {
 }
 
 function renderSweepForm() {
+  document.querySelectorAll('#sweepMode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === (state.sweepMode || 'range')));
+  if (state.sweepMode === 'fit') { renderFitForm(); renderFitResults(); return; }
+  $('#fitSummary').innerHTML = '';
+  if (state.sweep) renderSweepResults(); else { $('#sweepTable').innerHTML = ''; for (const c of [swA, swB, swC]) c.set({ series: [] }); }
   const box = $('#sweepForm'); box.innerHTML = '';
   const params = sweepParams();
   const ps = el('select'); for (const p of params) ps.append(el('option', { value: p.id }, esc(p.label + (p.unit ? ` (${p.unit})` : ''))));
@@ -1023,6 +1028,111 @@ function runSweep(param, values) {
     else if (d.type === 'sweepDone') { setRunning(false); toast('Sweep complete'); }
   };
   w.postMessage({ cmd: 'sweep', id, specs, values });
+}
+
+// ---------------------------------------------------------------- calibration (fit one setting to a measurement)
+// Each step is a whole-process run in the worker; fitParameter (src/core/calibrate.js)
+// chooses the next value (bracket, then Illinois secant in ln–ln).
+let fitAbort = null;
+function renderFitForm() {
+  const box = $('#sweepForm'); box.innerHTML = '';
+  const params = sweepParams();
+  const ps = el('select'); for (const p of params) ps.append(el('option', { value: p.id }, esc(p.label + (p.unit ? ` (${p.unit})` : ''))));
+  const prefer = state.fitParam || state.sweepParam || params.find((p) => p.id === 'coat:mu')?.id;
+  if (prefer && params.some((p) => p.id === prefer)) ps.value = prefer;
+  const cur = () => params.find((p) => p.id === ps.value);
+  const ts = el('select'); for (const [k, t] of Object.entries(CALIBRATION_TARGETS)) ts.append(el('option', { value: k }, esc(`${t.label} (${t.unit})`)));
+  ts.value = state.fitTarget || 'dryMean';
+  const meas = el('input', { type: 'number', step: 'any', min: 0 });
+  const curMetric = () => (state.result ? CALIBRATION_TARGETS[ts.value].pick(state.result.metrics) : null);
+  const setMeas = () => { const v = state.fitMeasured?.[ts.value] ?? curMetric(); meas.value = v != null && isFinite(v) ? +v.toPrecision(3) : ''; };
+  const from = el('input', { type: 'number', step: 'any' }), to = el('input', { type: 'number', step: 'any' });
+  const setRange = () => { const v = Number(cur()?.get(state.spec)) || 1; from.value = +(v / 3).toPrecision(3); to.value = +(v * 3).toPrecision(3); };
+  setRange(); setMeas();
+  ps.addEventListener('change', () => { state.fitParam = ps.value; setRange(); });
+  ts.addEventListener('change', () => { state.fitTarget = ts.value; setMeas(); });
+  meas.addEventListener('input', () => { (state.fitMeasured = state.fitMeasured || {})[ts.value] = Number(meas.value); });
+  const tol = el('select'); for (const [v, l] of [['0.005', '±0.5%'], ['0.01', '±1%'], ['0.02', '±2%'], ['0.05', '±5%']]) tol.append(el('option', { value: v }, l)); tol.value = state.fitTol || '0.01';
+  tol.addEventListener('change', () => { state.fitTol = tol.value; });
+  const lbl = (t, e) => { const l = el('label'); l.append(t, e); return l; };
+  const go = el('button', { class: 'btn primary', type: 'button' }, 'Fit');
+  go.addEventListener('click', () => {
+    const p = cur(); const a = Number(from.value), b = Number(to.value), y = Number(meas.value);
+    if (!(isFinite(a) && isFinite(b) && a !== b)) return toast('Enter a search range with two different values', true);
+    if (!(y > 0)) return toast('Enter the measured value', true);
+    runFit(p, ts.value, y, a, b, Number(tol.value));
+  });
+  box.append(lbl('Measured', ts), lbl('Value', meas), lbl('Setting to fit', ps), lbl('Search from', from), lbl('to', to), lbl('Match within', tol), go);
+  box.append(el('div', { class: 'hint', style: 'flex-basis:100%' }, 'Enter a measured result (e.g. the mean dry film of a coated SAICCS cartridge over the evaluation zone) and the setting that is least certain (viscosity, drying rate, …). Each step is a whole-process run; most fits need 3–6 runs. The fitted value can then be applied to the setup.'));
+}
+
+function runFit(param, targetKey, target, lo, hi, tol) {
+  if (state.running) return;
+  const errs = validate(state.spec); if (errs.length) return toast(errs[0], true);
+  const base = JSON.parse(JSON.stringify(state.spec));
+  const id = ++jobId;
+  const T = CALIBRATION_TARGETS[targetKey];
+  const fit = (state.fit = { param, targetKey, target, lo, hi, tol, items: [], result: null, id, base });
+  setRunning(true, 'Fit starting…');
+  renderFitResults();
+  const w = getWorker();
+  let pending = null;
+  w.onmessage = (e) => {
+    const d = e.data; if (d.id !== id || !pending) return;
+    if (d.type === 'progress') { $('#progress .bar i').style.width = (d.f * 100).toFixed(1) + '%'; $('#progress .msg').textContent = `Fit run ${fit.items.length + 1} (${fmt(pending.x)} ${param.unit || ''}) — ${d.msg}`; }
+    else if (d.type === 'metrics') { const p = pending; pending = null; fit.items.push({ x: p.x, ...d.item }); p.resolve(T.pick(d.item)); }
+    else if (d.type === 'error') { const p = pending; pending = null; p.reject(new Error(d.message)); }
+  };
+  w.onerror = (e) => { if (pending) { pending.reject(new Error(e.message)); pending = null; } stopWorker(); };
+  fitAbort = () => { if (pending) { pending.reject(new Error('Stopped')); pending = null; } };
+  const evaluate = (x) => new Promise((resolve, reject) => {
+    if (state.fit !== fit) return reject(new Error('Stopped'));
+    pending = { x, resolve, reject };
+    const s = JSON.parse(JSON.stringify(base)); param.set(s, x);
+    getWorker().onmessage = w.onmessage; getWorker().onerror = w.onerror;
+    getWorker().postMessage({ cmd: 'metrics', id, spec: s });
+  });
+  fitParameter({ lo, hi, target, evaluate, tol, maxRuns: 10, onStep: () => renderFitResults() }).then((r) => {
+    if (state.fit !== fit) return;
+    fit.result = r; fitAbort = null; setRunning(false); renderFitResults();
+    toast(r.status === 'converged' ? `Fit: ${param.label.replace(/^.*— /, '')} = ${fmt(r.x)} ${param.unit || ''}` : r.message, r.status !== 'converged');
+  }, (err) => { fitAbort = null; setRunning(false); toast('Fit failed: ' + err.message, true); });
+}
+
+function renderFitResults() {
+  const fit = state.fit;
+  if (!fit) { $('#fitSummary').innerHTML = ''; $('#sweepTable').innerHTML = ''; for (const c of [swA, swB, swC]) c.set({ series: [] }); return; }
+  const T = CALIBRATION_TARGETS[fit.targetKey], name = fit.param.label.replace(/^.*— /, ''), unit = fit.param.unit ? ' ' + fit.param.unit : '';
+  const xl = `${name}${fit.param.unit ? ' (' + fit.param.unit + ')' : ''}`, yl = `${T.label} (${T.unit})`;
+  const ok = fit.items.filter((i) => i.ok);
+  const order = ok.map((_, n) => n).sort((a, b) => ok[a].x - ok[b].x);
+  const ys = ok.map((i) => T.pick(i));
+  const xs = ok.map((i) => i.x);
+  const xr = xs.length ? [Math.min(fit.lo, fit.hi, ...xs), Math.max(fit.lo, fit.hi, ...xs)] : [fit.lo, fit.hi];
+  swA.set({ title: `${T.label} vs ${name.toLowerCase()}`, xlabel: xl, ylabel: T.unit, series: [
+    { name: 'Run', x: order.map((n) => xs[n]), y: order.map((n) => ys[n]), color: SERIES[0], points: true },
+    { name: 'Measured', x: xr, y: [fit.target, fit.target], color: SERIES[3], dash: true }] });
+  swB.set({ title: 'Distance from the measurement', xlabel: 'Run', ylabel: '%', series: [{ name: '|Δ|', x: ys.map((_, n) => n + 1), y: ys.map((y) => Math.abs(y / fit.target - 1) * 100), color: SERIES[1], points: true }] });
+  swC.set({ title: 'Coverage', xlabel: xl, ylabel: '%', series: [{ name: 'Coverage', x: order.map((n) => xs[n]), y: order.map((n) => ok[n].coverage * 100), color: SERIES[2], points: true }] });
+  const r = fit.result;
+  let card = '';
+  if (r) {
+    const good = r.status === 'converged';
+    const sens = r.slope == null ? '' : r.log
+      ? `Near the fit, ${T.label.toLowerCase()} ∝ ${name.toLowerCase()}^${r.slope.toFixed(2)} (+10% ${name.toLowerCase()} → ${((Math.pow(1.1, r.slope) - 1) * 100).toFixed(1)}%).`
+      : `Near the fit, ${T.label.toLowerCase()} changes ${(r.slope * 100).toFixed(1)}% per ${fit.param.unit || 'unit'}.`;
+    card = `<div class="fit-card${good ? '' : ' warn'}"><div class="fit-main">${good ? 'Fitted' : 'Closest run'}: ${esc(name)} = <b>${fmt(r.x)}${esc(unit)}</b> → ${esc(T.label.toLowerCase())} ${fmt(r.y)} ${esc(T.unit)} (measured ${fmt(fit.target)}, ${(r.relErr * 100 >= 0 ? '+' : '') + (r.relErr * 100).toFixed(1)}%)</div>`
+      + `${isFinite(r.x) ? `<button class="btn small" id="fitApply" type="button">Apply to the setup</button>` : ''}`
+      + `<div class="fit-msg">${esc(r.message)} ${esc(sens)}</div></div>`;
+  } else card = `<div class="fit-card"><div class="fit-main">Fitting ${esc(name.toLowerCase())} to ${esc(T.label.toLowerCase())} = ${fmt(fit.target)} ${esc(T.unit)}…</div><div class="fit-msg">${fit.items.length} run${fit.items.length === 1 ? '' : 's'} done.</div></div>`;
+  $('#fitSummary').innerHTML = card;
+  $('#fitApply')?.addEventListener('click', () => {
+    fit.param.set(state.spec, +r.x.toPrecision(4));
+    renderAll(); changed(); toast(`${name} set to ${fmt(r.x)}${unit}. Press ▶ Run to see the calibrated process.`);
+  });
+  $('#sweepTable').innerHTML = `<table class="data"><tr><th>Run</th><th>${esc(xl)}</th><th>${esc(yl)}</th><th>vs measured</th>${fit.targetKey === 'dryMean' ? '' : '<th>Mean dry (µm)</th>'}<th>CoV</th><th>Coverage</th><th>Cure</th></tr>${fit.items.map((i, n) => (i.ok
+    ? `<tr${r && i.x === r.x ? ' class="best"' : ''}><td>${n + 1}</td><td>${fmt(i.x)}</td><td>${fmt(T.pick(i))}</td><td>${((T.pick(i) / fit.target - 1) * 100).toFixed(1)}%</td>${fit.targetKey === 'dryMean' ? '' : `<td>${fmt(i.dry.mean)}</td>`}<td>${(i.dry.cov * 100).toFixed(0)}%</td><td>${(i.coverage * 100).toFixed(1)}%</td><td>${(i.cureMean * 100).toFixed(0)}%</td></tr>`
+    : '')).join('')}</table>`;
 }
 
 function renderSweepResults() {
@@ -1093,7 +1203,7 @@ function setSpec(spec) {
   state.spec = spec;
   state.spec.stages = state.spec.stages || [];
   state.openStage = -1;
-  state.result = null; state.sweep = null;
+  state.result = null; state.sweep = null; state.fit = null; state.fitMeasured = null;
   renderAll(); renderResultsPanel(); updateTimeline(); previewGeometry(); renderSweepForm();
   $('#sweepTable').innerHTML = ''; for (const c of [swA, swB, swC]) c.set({ series: [] });
   saveLocal();
@@ -1136,7 +1246,8 @@ function init() {
   $('#rec').addEventListener('click', () => (recorder ? (setPlaying(false), stopRecording()) : startRecording()));
   $('#run').addEventListener('click', () => run());
   $('#live').addEventListener('change', (e) => { state.live = e.target.checked; if (state.live) { toast('Live mode: changes re-run automatically on a fast grid'); scheduleLive(); } });
-  $('#stop').addEventListener('click', () => { stopWorker(); setRunning(false); toast('Stopped'); });
+  $('#stop').addEventListener('click', () => { stopWorker(); if (fitAbort) fitAbort(); setRunning(false); toast('Stopped'); });
+  document.querySelectorAll('#sweepMode button').forEach((b) => b.addEventListener('click', () => { if (state.running) return; state.sweepMode = b.dataset.mode; renderSweepForm(); }));
   const typeSel = $('#addStageType');
   for (const [k, v] of Object.entries(STAGE_SCHEMAS)) typeSel.append(el('option', { value: k }, esc(v.name)));
   $('#addStage').addEventListener('click', () => {

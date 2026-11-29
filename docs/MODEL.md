@@ -75,3 +75,6 @@ Each cell carries a part temperature T_p that relaxes toward the local air tempe
 
 ## 6. Outputs
 Dry film thickness = m(1 − shrink·α). Statistics are area-weighted over the evaluation zone. Coverage is the area with a dry film of at least 25% of the median, or a user threshold. Defect detection rules are in `src/core/metrics.js`.
+
+## 7. Calibration (fit to a measurement)
+`fitParameter` (`src/core/calibrate.js`) finds the value x of one setting for which a whole-process run reproduces a measured result y* (mean or median dry film over the evaluation zone, or mean cure). It solves g(x) = ln y(x) − ln y* = 0: the two range ends are run first; if g has the same sign at both, the target is reported as out of range (or the setting as ineffective when |Δg| < 0.02). Otherwise the Illinois (modified regula falsi) method is applied with u = ln x for positive ranges. Because deposition and drainage laws are power laws (LLD/Bretherton h ∝ (μU)^2/3, Jeffreys h ∝ √(μ/t)), g is nearly linear in u and the secant step converges in 2–4 runs; the Illinois halving keeps the bracket closing from both sides otherwise. The stop criterion is |y/y* − 1| ≤ tol (default 1%), at most 10 runs. The reported sensitivity is d ln y / d ln x between the closest run and its nearest neighbour.

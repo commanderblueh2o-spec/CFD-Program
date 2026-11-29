@@ -165,9 +165,17 @@ table.kv td:last-child { text-align: right; color: var(--text-primary); font-var
 table.data { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 10px; }
 table.data th, table.data td { padding: 4px 8px; border-bottom: 1px solid var(--line); text-align: right; font-variant-numeric: tabular-nums; }
 table.data th { color: var(--text-secondary); font-weight: 600; }
+table.data tr.best td { font-weight: 600; background: color-mix(in srgb, var(--accent-2) 14%, transparent); }
 table.data td:first-child, table.data th:first-child { text-align: left; }
 .results h4 { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--text-secondary); margin: 14px 0 6px; }
 .sweep-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; margin-bottom: 10px; }
+.sweep-mode { max-width: 380px; margin-bottom: 10px; }
+.sweep-mode button { padding: 7px 10px; font-size: 13px; }
+.fit-card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; margin-bottom: 10px; display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; }
+.fit-card .fit-main { font-size: 15px; }
+.fit-card .fit-main b { font-size: 18px; }
+.fit-card .fit-msg { flex-basis: 100%; color: var(--text-secondary); font-size: 12px; }
+.fit-card.warn { border-color: var(--warning); }
 .sweep-form label { display: flex; flex-direction: column; gap: 3px; color: var(--text-secondary); font-size: 12px; }
 .sweep-form input { width: 90px; }
 .sweep-form select { min-width: 280px; }
