@@ -27,6 +27,54 @@ export function coatPoint(x, y, nx, ny, dd, fl, inner, flat = false) {
   return [x * (1 - t), y * (1 - t)];
 }
 
+// Auto coating magnifier for the 3D view (one fixed scale per run, so drying and draining show
+// as the film thinning). The film / local bore radius ratio x is sampled over the run (40 frames,
+// every other cell; held columns and bare cells skipped).
+// Outside a tube and on coupons a thick wet film (95th percentile of x) is drawn at a third of
+// the radius, as before. In a bore the drawn layer is a wedge toward the axis: a drawn ratio x
+// puts the coating surface at t = 1 − √(1 − 2x/cosβ) of the radius, so x = 1/3 already reaches
+// 0.42 r in a round bore (0.6 r in the oval nozzle) and x ≥ ½ floods it to the axis. The thick
+// films in a bore also sit in its narrowest part (the nozzle and tip), a few percent of the cells,
+// so the 95th percentile missed them: on the SAICCS cartridge the drained nozzle was drawn full
+// (auto ×5.7) although the solver had emptied it. In a bore the 99.9th percentile is therefore
+// drawn at x = 0.25 (t ≈ 0.29 in a round bore), never below true scale.
+// Returns { e, ratio, pct, target }.
+export function autoMagnifier(geo, frames, hp) {
+  const inner = geo.surface === 'inner' && !geo.flat;
+  const rr = [], step = Math.max(1, Math.floor(frames.length / 40));
+  for (let q = 0; q < frames.length; q += step) {
+    const f = frames[q];
+    for (let k = 0; k < f.h.length; k += 2) {
+      if ((f.mask && f.mask[k] === 1) || f.h[k] <= 5 * hp) continue;
+      const i = Math.floor(k / geo.Nj);
+      rr.push((f.h[k] - hp) / Math.min(geo.A[i], geo.B[i] || geo.A[i]));
+    }
+  }
+  rr.sort((x, y) => x - y);
+  const pct = inner ? 0.999 : 0.95, target = inner ? 0.25 : 0.33;
+  const ratio = rr.length ? rr[Math.floor(pct * (rr.length - 1))] : 0.01;
+  return { e: Math.max(1, target / Math.max(ratio, 1e-6)), ratio, pct, target };
+}
+
+// Fraction of the bore section the drawn film (magnified by e, held columns excluded) takes up in
+// row i of a frame: mean over the columns of 1 − (1 − t)², the wedge the coating surface leaves
+// between itself and the wall. 1 = drawn flooded to the axis.
+export function drawnBoreFraction(geo, fr, hp, e, i) {
+  let s = 0, c = 0;
+  for (let j = 0; j < geo.Nj; j++) {
+    const k = i * geo.Nj + j;
+    if (geo.voidMask && geo.voidMask[k]) continue;
+    c++;
+    if (fr.mask && fr.mask[k] === 1) continue;
+    const a = geo.A[i], b = geo.B[i] || a, ph = geo.phi[j], x = a * Math.cos(ph), y = b * Math.sin(ph);
+    const nl = Math.hypot(b * Math.cos(ph), a * Math.sin(ph)) || 1;
+    const C = coatPoint(x, y, (-b * Math.cos(ph)) / nl, (-a * Math.sin(ph)) / nl, Math.max(0, fr.h[k] - hp) * e, 0, true);
+    const t = 1 - Math.hypot(C[0], C[1]) / (Math.hypot(x, y) || 1e-12);
+    s += 1 - (1 - t) * (1 - t);
+  }
+  return c ? s / c : 0;
+}
+
 // Monotone (Fritsch–Butland / PCHIP) node slopes of the drawn thickness along each cell column.
 // sAt: cell-centre positions; val(i): value of the column at cell row i. End slopes are zero (the
 // half cells at the ends are drawn flat), and so is the slope at any local extremum, so the

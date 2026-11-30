@@ -3,7 +3,7 @@ import { simulate, makeContext, withDefaults, mlMinToUlS } from '../src/core/pro
 import { brethertonFilm, dipFilmOuter, viscosity } from '../src/core/physics.js';
 import { COATINGS } from '../src/core/materials.js';
 import { getPreset } from '../src/core/presets.js';
-import { frameLiquid } from '../src/core/drawn.js';
+import { frameLiquid, autoMagnifier, drawnBoreFraction } from '../src/core/drawn.js';
 import { fitParameter } from '../src/core/calibrate.js';
 
 const oil = { mu0: 0.1, evap0: 0, solids: 1, phiMax: 1, thick: 0, cure: { model: 'none' } };
@@ -331,6 +331,39 @@ test('3D view draws the simulated liquid volume in every frame (SAICCS fill/with
     const clip = res.stats.solidsClipGain + res.stats.solidsClipLoss, sol = res.metrics.massBalance.solids_uL * 1e-9;
     assert(clip < 1e-3 * sol, `${id}: solids clipping ${(clip * 1e9).toFixed(4)} µL vs ${(sol * 1e9).toFixed(3)} µL of solids`);
     out.push(`${id} ${n} frames, worst ${(worst * 100).toFixed(2)}% (${[...kinds].join('/')}), solids clipping ${(clip * 1e9).toExponential(1)} µL`);
+  }
+  return out.join('; ');
+});
+
+test('3D view auto magnifier: a drained bore is drawn open (thick nozzle films no longer drawn flooded)', () => {
+  // rule: outside tubes / coupons the 95th percentile film/radius is drawn at 1/3 of the radius;
+  // in a bore the 99.9th percentile at 0.25 (t = 1 − √0.5 ≈ 0.29 of a round bore), never below ×1
+  const geoOf = (surface) => ({ Nj: 4, A: [1e-3, 1e-3], B: [1e-3, 1e-3], surface, flat: false });
+  const h = Float64Array.from({ length: 1000 }, (_, k) => 1e-9 + (k / 999) * 1e-4); // film/r 0 → 0.1, every other cell sampled
+  for (const [surf, pct, target] of [['outer', 0.95, 0.33], ['inner', 0.999, 0.25]]) {
+    const m = autoMagnifier({ ...geoOf(surf), A: new Array(250).fill(1e-3), B: new Array(250).fill(1e-3) }, [{ h }], 1e-9);
+    near(m.ratio, pct * 0.1, 0.01, `${surf}: sampled percentile`);
+    near(m.e, target / (pct * 0.1), 0.01, `${surf}: magnifier`);
+  }
+  const thick = autoMagnifier({ ...geoOf('inner'), A: new Array(250).fill(1e-3), B: new Array(250).fill(1e-3) }, [{ h: new Float64Array(1000).fill(6e-4) }], 1e-9);
+  assert(thick.e === 1, 'never below true scale');
+  // the SAICCS cartridges: away from the bevel zone (last 2 mm) the drawn film never takes up more
+  // than 40% of the bore section in any frame; the old rule (95th percentile at 1/3) drew the
+  // drained nozzle flooded to the axis
+  const out = [];
+  for (const id of ['saiccs_ha_heated', 'cartridge_vacuum']) {
+    const spec = getPreset(id), res = simulate(spec), hp = (spec.precursorUm || 0.05) * 1e-6, g = res.geometry;
+    const m = autoMagnifier(g, res.frames, hp);
+    let rr = []; const step = Math.max(1, Math.floor(res.frames.length / 40));
+    for (let q = 0; q < res.frames.length; q += step) { const f = res.frames[q]; for (let k = 0; k < f.h.length; k += 2) { if ((f.mask && f.mask[k] === 1) || f.h[k] <= 5 * hp) continue; const i = Math.floor(k / g.Nj); rr.push((f.h[k] - hp) / Math.min(g.A[i], g.B[i])); } }
+    rr.sort((x, y) => x - y); const eOld = Math.max(1, 0.33 / rr[Math.floor(0.95 * (rr.length - 1))]);
+    let w = 0, wOld = 0;
+    for (const fr of res.frames) for (let i = 0; i < g.Ni; i++) {
+      if (g.s[i] > g.L - 2e-3) continue;
+      w = Math.max(w, drawnBoreFraction(g, fr, hp, m.e, i)); wOld = Math.max(wOld, drawnBoreFraction(g, fr, hp, eOld, i));
+    }
+    assert(w < 0.4, `${id}: drawn film fills ${(w * 100).toFixed(0)}% of a bore section at ×${m.e.toFixed(2)}`);
+    out.push(`${id} ×${m.e.toFixed(2)} fills ≤ ${(w * 100).toFixed(0)}% of the bore (old ×${eOld.toFixed(2)}: ${(wOld * 100).toFixed(0)}%)`);
   }
   return out.join('; ');
 });

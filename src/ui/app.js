@@ -2,7 +2,7 @@
 import { PRESETS, getPreset } from '../core/presets.js';
 import { SUBSTRATES, COATINGS, contactAngleOWRK, wenzel, resolveCoating, resolveSubstrate } from '../core/materials.js';
 import { buildGeometry, parseProfileCSV, profileToCSV } from '../core/geometry.js';
-import { frameLiquid } from '../core/drawn.js';
+import { frameLiquid, autoMagnifier } from '../core/drawn.js';
 import { capillaryLength } from '../core/physics.js';
 import { GEOMETRY_SCHEMAS, STAGE_SCHEMAS, SUBSTRATE_OVERRIDES, FIELDS } from './schema.js';
 import { STAGE_DEFAULTS, withDefaults, defaultTilt } from '../core/processes.js';
@@ -621,18 +621,14 @@ function updateViews() {
   const film = new Float32Array(fr.h.length);
   let hmax = 0; for (let k = 0; k < film.length; k++) { film[k] = Math.max(0, fr.h[k] - hp); if (!(fr.mask && fr.mask[k] === 1)) hmax = Math.max(hmax, film[k]); }
   // Coating thickness magnifier: slider 0 = true scale, 100 = 20× the auto scale (at least
-  // ×2000, enough to see a 1 µm dry film). Auto: a thick wet film for this run (95th percentile
-  // of film / local bore radius) is drawn at about a third of the bore radius, so the film is
-  // visible without flooding the bore, and drying and draining show at a fixed scale.
-  if (res._ratio95 === undefined) {
-    const g = res.geometry, rr = []; const step = Math.max(1, Math.floor(res.frames.length / 40));
-    for (let q = 0; q < res.frames.length; q += step) { const f = res.frames[q]; for (let k = 0; k < f.h.length; k += 2) { if ((f.mask && f.mask[k] === 1) || f.h[k] <= 5 * hp) continue; const i = Math.floor(k / g.Nj); rr.push((f.h[k] - hp) / Math.min(g.A[i], g.B[i] || g.A[i])); } }
-    rr.sort((x, y) => x - y); res._ratio95 = rr.length ? rr[Math.floor(0.95 * (rr.length - 1))] : 0.01;
-  }
-  const eAuto = Math.max(1, 0.33 / Math.max(res._ratio95, 1e-6)), eMax = Math.max(20 * eAuto, 2000);
+  // ×2000, enough to see a 1 µm dry film). Auto (`autoMagnifier`): thick wet films are drawn
+  // well inside the bore (a drained bore must not look full), and drying and draining show at
+  // a fixed scale.
+  if (res._mag === undefined) res._mag = autoMagnifier(res.geometry, res.frames, hp);
+  const eAuto = res._mag.e, eMax = Math.max(20 * eAuto, 2000);
   if (!state.exagTouched) $('#exag').value = Math.round((100 * Math.log(eAuto)) / Math.log(eMax));
   view3d.exag = Math.pow(eMax, Number($('#exag').value) / 100);
-  $('#exagVal').textContent = view3d.exag < 1.5 ? 'true scale' : `×${fmt(view3d.exag, 2)}`;
+  $('#exagVal').textContent = view3d.exag < 1.05 ? 'true scale' : `×${fmt(view3d.exag, 2)}`;
   view3d.cutaway = $('#cutaway').checked;
   const sec = Number($('#section').value), Lmm = res.geometry.L * 1e3;
   view3d.secZ = sec > 0 ? (sec / 100) * res.geometry.L * 0.995 : null;
@@ -656,7 +652,7 @@ function updateViews() {
     + `<div>${esc(act.text)}</div>${body && body.Vpool > 1e-11 ? `<div>Pool held at the tip: ${fmt(body.Vpool * 1e9, 2)} µL${body.Vfilm > 0.02 * body.Vpool ? ` (+${fmt(body.Vfilm * 1e9, 2)} µL of film it covers)` : ''}, ${fmt(body.height * 1e3, 2)} mm up from the bevel point</div>` : ''}${liq.held ? `<div>${HELD_TEXT[liq.held.kind] || 'Liquid fills the bore'}: ${fmt(liq.held.Vheld * 1e9, 3)} µL from ${fmt(liq.held.top * 1e3, 3)} to ${fmt(Math.min(liq.held.b, res.geometry.L) * 1e3, 3)} mm</div>` : ''}${liq.expected > 1e-12 ? `<div class="muted" id="liqCheck">Liquid on the part ${fmt(liq.expected * 1e9, 3)} µL · drawn at true scale ${fmt(liq.drawn * 1e9, 3)} µL</div>` : ''}<div class="muted">t = ${fmtTime(fr.t)} · part ${Tm.toFixed(0)} °C</div>`
     + (view3d.radial > 1.01 ? `<div class="muted">Radius drawn ×${fmt(view3d.radial)} for visibility</div>` : '')
     + (view3d.secZ != null ? `<div class="muted">Section at ${fmt(view3d.secZ * 1e3, 3)} mm from the proximal end</div>` : '')
-    + (state.field !== 'diff' && view3d.exag >= 1.5 ? `<div class="muted">Coating drawn ×${fmt(view3d.exag, 2)} thicker than true scale</div>` : '');
+    + (state.field !== 'diff' && view3d.exag >= 1.05 ? `<div class="muted">Coating drawn ×${fmt(view3d.exag, 2)} thicker than true scale</div>` : '');
   if (state.field === 'state') {
     // same liquid / dry / cured colours as the 3D view, so the legend holds for both
     const sc = stateColors(fr), rgb = sc.rgb;
