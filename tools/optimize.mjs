@@ -1,0 +1,136 @@
+// Headless optimizer for the two-coat SAICCS preset (saiccs_pud_ha): which settings give the most
+// uniform cured film stack (base + top) while both coats cure ≥ 90%, coverage is 100%, the base
+// coat is dry before the top coat goes on and no tip pool is left, inside the machine limits.
+//
+//   node tools/optimize.mjs baseline                       evaluate the start point
+//   node tools/optimize.mjs scan [--levers a,b] [--n 4]    one-at-a-time sensitivity scans
+//   node tools/optimize.mjs search --levers a,b,c [--runs 30] [--method compass|nm] [--step 0.25]
+//   node tools/optimize.mjs verify [--ns 200]              re-run the best point (and the start) on another grid
+//   node tools/optimize.mjs eval key=value …               one run at given settings
+// key=value on the other commands moves the start point (e.g. topWithdraw=0.15).
+// Common options: --preset saiccs_pud_ha, --from best|preset (start point; default best if
+// docs/optimization/best.json exists), --ns <rows>, --jobs <workers> (default: CPU count, ≤ 4),
+// --cycle-cap <s> (soft cycle-time cap; default 1.5 × the preset's cycle), --min-stack <µm> (minimum
+// mean dry stack; its best point is kept in best-stack<µm>um.json).
+// Every run is appended to docs/optimization/runs.jsonl; the best feasible point at the normal
+// grid is kept in docs/optimization/best.json, so later nights continue from it.
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
+import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync } from 'node:fs';
+import { cpus } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { getPreset } from '../src/core/presets.js';
+import { simulate } from '../src/core/processes.js';
+import { OPT_LEVERS, applyLevers, readLevers, scoreTwoCoat, leverToUnit, leverFromUnit, roundLever, compassSearch, nelderMeadBox } from '../src/core/optimize.js';
+
+if (!isMainThread) {
+  parentPort.on('message', ({ id, spec, cycleCapS, constraints }) => {
+    const t0 = Date.now();
+    try {
+      const r = simulate(spec);
+      parentPort.postMessage({ id, score: scoreTwoCoat(r, { cycleCapS, constraints }), wall: (Date.now() - t0) / 1000, warnings: r.warnings });
+    } catch (e) { parentPort.postMessage({ id, error: e.message, wall: (Date.now() - t0) / 1000 }); }
+  });
+} else await main();
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const cmd = argv[0] || 'baseline';
+  const opt = {}; const kv = {};
+  for (let i = 1; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('--')) { opt[a.slice(2)] = argv[i + 1]; i++; } else if (a.includes('=')) { const [k, v] = a.split('='); kv[k] = +v; }
+  }
+  const dir = fileURLToPath(new URL('../docs/optimization/', import.meta.url));
+  mkdirSync(dir, { recursive: true });
+  const minStack = opt['min-stack'] ? +opt['min-stack'] : null;
+  const bestPath = dir + (minStack ? `best-stack${minStack}um.json` : 'best.json'), logPath = dir + 'runs.jsonl';
+  const presetId = opt.preset || 'saiccs_pud_ha';
+  const preset = getPreset(presetId);
+  const ns = opt.ns ? +opt.ns : preset.grid.ns;
+  const normalGrid = ns === preset.grid.ns;
+  const levers = opt.levers ? opt.levers.split(',') : Object.keys(OPT_LEVERS);
+  for (const l of levers) if (!OPT_LEVERS[l]) throw new Error(`Unknown lever ${l}; known: ${Object.keys(OPT_LEVERS).join(', ')}`);
+  const presetSettings = readLevers(preset);
+  const best = existsSync(bestPath) ? JSON.parse(readFileSync(bestPath, 'utf8')) : null;
+  const fromBest = (opt.from || (best ? 'best' : 'preset')) === 'best' && best;
+  // key=value arguments override the start point (for `eval`, the settings of the one run)
+  const start = { ...presetSettings, ...(fromBest ? best.settings : {}), ...(cmd === 'eval' ? {} : kv) };
+  const jobs = Math.max(1, Math.min(+(opt.jobs || cpus().length), 4));
+  const night = new Date().toISOString().slice(0, 10);
+
+  // worker pool
+  const workers = Array.from({ length: jobs }, () => new Worker(fileURLToPath(import.meta.url)));
+  const idle = [...workers], queue = [], pending = new Map(); let nextId = 0;
+  const pump = () => { while (idle.length && queue.length) { const w = idle.pop(); const job = queue.shift(); pending.set(job.id, { ...job, w }); w.postMessage({ id: job.id, spec: job.spec, cycleCapS: job.cycleCapS, constraints: minStack ? { minStackUm: minStack } : {} }); } };
+  for (const w of workers) w.on('message', (msg) => { const job = pending.get(msg.id); pending.delete(msg.id); idle.push(w); job.resolve(msg); pump(); });
+  const runSpec = (spec, cycleCapS) => new Promise((resolve) => { queue.push({ id: nextId++, spec, cycleCapS, resolve }); pump(); });
+
+  // the preset's own cycle time sets the default soft cap
+  let cycleCapS = opt['cycle-cap'] ? +opt['cycle-cap'] : null;
+  const fmtSet = (s) => Object.entries(s).map(([k, v]) => `${k}=${+(+v).toPrecision(3)}`).join(' ');
+  let runCount = 0;
+  const evaluate = async (settings, tag) => {
+    const full = { ...start, ...settings };
+    const rounded = Object.fromEntries(Object.entries(full).map(([k, v]) => [k, roundLever(k, v)]));
+    const spec = applyLevers(preset, rounded);
+    if (ns !== preset.grid.ns) spec.grid = { ...spec.grid, ns };
+    const res = await runSpec(spec, cycleCapS);
+    runCount++;
+    const rec = { night, tag, ns, minStack, settings: rounded, ...(res.error ? { error: res.error } : res.score), wall: res.wall };
+    appendFileSync(logPath, JSON.stringify(rec) + '\n');
+    const S = res.score;
+    console.log(res.error ? `  [${tag}] FAILED ${res.error}` : `  [${tag}] score ${S.score.toFixed(4)}  stack ${S.stackMean.toFixed(2)} µm CoV ${(S.stackCov * 100).toFixed(1)}%  top CoV ${(S.topCov * 100).toFixed(1)}%  axial ${S.stackAxialRatio.toFixed(2)}×  tip ${S.tipDepositRatio.toFixed(1)}×  cure ${(S.baseCure * 100).toFixed(0)}/${(S.topCure * 100).toFixed(0)}%  cov ${(S.coverage * 100).toFixed(1)}%  baseWet ${(S.baseWetFrac * 100).toFixed(0)}%  pool ${S.poolMaxUl.toFixed(2)} µL  cycle ${(S.cycleS / 60).toFixed(1)} min  ${S.feasible ? 'OK' : 'infeasible'}  (${res.wall.toFixed(0)} s)  ${fmtSet(settings)}`);
+    if (!res.error && normalGrid && S.feasible && (!bestNow || S.score < bestNow.score.score)) {
+      bestNow = { preset: presetId, night, ns, settings: rounded, score: S };
+      writeFileSync(bestPath, JSON.stringify(bestNow, null, 2) + '\n');
+      console.log(`    ↳ new best feasible point (score ${S.score.toFixed(4)})`);
+    }
+    return res.error ? null : S;
+  };
+  let bestNow = best && best.preset === presetId ? best : null;
+
+  const t0 = Date.now();
+  console.log(`${cmd}: preset ${presetId}, grid ns=${ns}, ${jobs} workers, start = ${fromBest ? bestPath.split('/').pop() : 'preset'}`);
+  console.log(`start: ${fmtSet(start)}`);
+  if (!cycleCapS) {
+    const base = await evaluate({ ...presetSettings }, 'preset');
+    cycleCapS = Math.round(1.5 * base.cycleS);
+    console.log(`  cycle-time soft cap ${cycleCapS} s (1.5 × the preset's ${base.cycleS.toFixed(0)} s)`);
+  }
+
+  if (cmd === 'baseline') {
+    if (fromBest) await evaluate({}, 'start');
+  } else if (cmd === 'eval') {
+    await evaluate(kv, 'eval');
+  } else if (cmd === 'scan') {
+    // one-at-a-time: n points across each lever's range (in its own scale), the rest at the start
+    const n = +(opt.n || 4);
+    const jobsList = [];
+    for (const l of levers) for (let i = 0; i < n; i++) {
+      const v = roundLever(l, leverFromUnit(l, n === 1 ? 0.5 : i / (n - 1)));
+      if (Math.abs(v - roundLever(l, start[l])) < 1e-9) continue;
+      jobsList.push(evaluate({ [l]: v }, `scan ${l}`).then((S) => ({ l, v, S })));
+    }
+    const out = await Promise.all(jobsList);
+    const startS = await evaluate({}, 'start');
+    console.log('\nSensitivity (one at a time; Δ vs the start point):');
+    console.log('| Setting | Value | Stack CoV | Δ CoV | Top CoV | Axial | Base/top cure | Pool µL | Cycle min | Feasible |');
+    console.log('|---|---|---|---|---|---|---|---|---|---|');
+    console.log(`| start | — | ${(startS.stackCov * 100).toFixed(1)}% | — | ${(startS.topCov * 100).toFixed(1)}% | ${startS.stackAxialRatio.toFixed(2)}× | ${(startS.baseCure * 100).toFixed(0)}/${(startS.topCure * 100).toFixed(0)}% | ${startS.poolMaxUl.toFixed(2)} | ${(startS.cycleS / 60).toFixed(1)} | ${startS.feasible ? 'yes' : 'no'} |`);
+    for (const { l, v, S } of out) if (S) console.log(`| ${l} | ${+v.toPrecision(3)} ${OPT_LEVERS[l].unit} | ${(S.stackCov * 100).toFixed(1)}% | ${((S.stackCov - startS.stackCov) * 100).toFixed(1)} | ${(S.topCov * 100).toFixed(1)}% | ${S.stackAxialRatio.toFixed(2)}× | ${(S.baseCure * 100).toFixed(0)}/${(S.topCure * 100).toFixed(0)}% | ${S.poolMaxUl.toFixed(2)} | ${(S.cycleS / 60).toFixed(1)} | ${S.feasible ? 'yes' : 'no'} |`);
+  } else if (cmd === 'search') {
+    const runs = +(opt.runs || 30);
+    const f = async (u) => { const S = await evaluate(Object.fromEntries(levers.map((l, i) => [l, leverFromUnit(l, u[i])])), 'search'); return S ? S.score : Infinity; };
+    const u0 = levers.map((l) => leverToUnit(l, start[l]));
+    const method = opt.method || 'compass';
+    const r = method === 'nm'
+      ? await nelderMeadBox(f, u0, { maxRuns: runs, step: +(opt.step || 0.15) })
+      : await compassSearch(f, u0, { maxRuns: runs, step: +(opt.step || 0.25), parallel: jobs > 1 });
+    console.log(`\n${method} search: ${r.runs} runs, best score ${r.f.toFixed(4)} at ${fmtSet(Object.fromEntries(levers.map((l, i) => [l, roundLever(l, leverFromUnit(l, r.u[i]))])))}`);
+  } else if (cmd === 'verify') {
+    await Promise.all([evaluate({ ...presetSettings }, 'verify preset'), evaluate({}, 'verify start')]);
+  } else throw new Error(`Unknown command ${cmd}`);
+
+  console.log(`\n${runCount} runs in ${((Date.now() - t0) / 60000).toFixed(1)} min; best feasible so far: ${bestNow ? `score ${bestNow.score.score.toFixed(4)} (stack CoV ${(bestNow.score.stackCov * 100).toFixed(1)}%) ${fmtSet(bestNow.settings)}` : 'none'}`);
+  for (const w of workers) w.terminate();
+}

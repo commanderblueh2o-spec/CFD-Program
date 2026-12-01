@@ -25,6 +25,38 @@ export function dryThickness(ctx) {
   return out;
 }
 
+// Statistics of any per-cell thickness field (µm) over the evaluation zone, as the run metrics
+// report them: area-weighted mean / CoV / percentiles, the axial gradient (mean of the top third
+// of the zone's rows vs the bottom third, as max/min ratio) and the end deposit just outside the
+// zone at the far (tip) end. Used for the dry stack of a two-coat run (base + top).
+export function fieldZoneStats(geo, zoneMm, fieldUm) {
+  const z0 = zoneMm[0] * 1e-3, z1 = zoneMm[1] * 1e-3;
+  const { Ni, Nj } = geo;
+  const vals = [], wts = [], rowMean = [], tipRows = [];
+  for (let i = 0; i < Ni; i++) {
+    let am = 0, aw = 0;
+    for (let j = 0; j < Nj; j++) {
+      const k = i * Nj + j;
+      if (geo.voidMask && geo.voidMask[k]) continue;
+      am += fieldUm[k] * geo.area[k]; aw += geo.area[k];
+      if (geo.s[i] >= z0 && geo.s[i] <= z1) { vals.push(fieldUm[k]); wts.push(geo.area[k]); }
+    }
+    const m = aw > 0 ? am / aw : 0;
+    if (geo.s[i] >= z0 && geo.s[i] <= z1) rowMean.push(m);
+    else if (geo.s[i] > z1) tipRows.push(m);
+  }
+  const st = weightedStats(vals, wts);
+  let topThird = 0, bottomThird = 0, axialRatio = 1;
+  if (rowMean.length >= 3) {
+    const n3 = Math.floor(rowMean.length / 3);
+    topThird = rowMean.slice(0, n3).reduce((a, b) => a + b, 0) / n3;
+    bottomThird = rowMean.slice(-n3).reduce((a, b) => a + b, 0) / n3;
+    axialRatio = Math.max(topThird, bottomThird) / Math.max(Math.min(topThird, bottomThird), 1e-9);
+  }
+  const tipMax = tipRows.length ? Math.max(...tipRows) : 0;
+  return { ...st, topThird, bottomThird, axialRatio, tipDepositMax: tipMax, tipDepositRatio: st.mean > 0 ? tipMax / st.mean : 0 };
+}
+
 export function computeMetrics(ctx, stages) {
   const { geo, fs, coat, spec } = ctx;
   const { Ni, Nj } = geo;

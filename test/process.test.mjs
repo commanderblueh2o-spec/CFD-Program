@@ -316,6 +316,10 @@ test('two-coat process: the basecoat is frozen as its own layer and the topcoat 
   near(Lb.dry.mean * 1e-6, hBase, 0.12, 'basecoat film (Bretherton, 50 cP)');
   near(two.metrics.wet.mean * 1e-6, hTop, 0.12, 'topcoat film (Bretherton, 300 cP)');
   near(two.metrics.totalDryMean, Lb.dry.mean + Lt.dry.mean, 1e-12, 'total stack');
+  // the stack field's zone statistics (Float32 per-cell fields): means add over the same cells and weights
+  near(two.metrics.stack.mean, Lb.dry.mean + Lt.dry.mean, 1e-6, 'stack field mean = base + top');
+  near(two.metrics.layerStats[1].cov, Lt.dry.cov, 1e-5, 'top-layer zone statistics match the run metrics');
+  assert(Array.isArray(two.metrics.pools), 'pool log reported');
   // the topcoat wets the basecoat film, not the glass
   const thTop = contactAngleOWRK(coatFilmSurface(COATINGS.silicone_oil_350), resolveTopcoat(mk([])));
   near(two.theta[two.geometry.Nj * 30], Math.max(thTop, 0.0175), 1e-6, 'topcoat contact angle on the basecoat');

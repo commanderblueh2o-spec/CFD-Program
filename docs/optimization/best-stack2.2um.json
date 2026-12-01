@@ -1,0 +1,49 @@
+{
+  "preset": "saiccs_pud_ha",
+  "night": "2026-12-01",
+  "ns": 120,
+  "settings": {
+    "baseMuCp": 9.1,
+    "topMuCp": 263,
+    "baseFill": 1.2,
+    "baseWithdraw": 1.2,
+    "topFill": 1.2,
+    "topWithdraw": 10,
+    "baseCureC": 80,
+    "baseCureS": 240,
+    "baseAirScfh": 30,
+    "baseJetScfh": 5,
+    "topCureC": 79,
+    "topCureS": 1030,
+    "topAirScfh": 30,
+    "topJetScfh": 5
+  },
+  "score": {
+    "stackMean": 2.294143947552952,
+    "stackCov": 0.20626870263690714,
+    "stackP5": 1.323997139930725,
+    "stackP95": 2.937380611896515,
+    "stackAxialRatio": 1.420360411439887,
+    "tipDepositRatio": 8.900218175028145,
+    "baseMean": 1.0254063655988774,
+    "baseCov": 0.17311342297335344,
+    "topMean": 1.2687375813454025,
+    "topCov": 0.30729472725922546,
+    "baseCure": 0.9943094193381385,
+    "topCure": 0.9978929771659276,
+    "coverage": 1,
+    "baseWetFrac": 0.00808308316862515,
+    "poolMaxUl": 0,
+    "cycleS": 1480.6298249222489,
+    "violations": {
+      "baseCure": 0,
+      "topCure": 0,
+      "coverage": 0,
+      "baseWet": 0,
+      "pool": 0,
+      "stackThin": 0
+    },
+    "feasible": true,
+    "score": 0.20626870263690714
+  }
+}

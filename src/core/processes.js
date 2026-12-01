@@ -6,7 +6,7 @@ import { buildGeometry, gravityBody, rowOfS } from './geometry.js';
 import { FilmSolver } from './film.js';
 import { resolveCoating, resolveSubstrate, activatedSubstrate, contactAngleOWRK, wenzel, resolveTopcoat, coatFilmSurface } from './materials.js';
 import { dipFilmOuter, brethertonFilm, capillaryLength, ellipseResistance, viscosity, G0, dipSpeedAt, dipWithdrawTable, dipPositionAt } from './physics.js';
-import { computeMetrics, dryThickness } from './metrics.js';
+import { computeMetrics, dryThickness, fieldZoneStats } from './metrics.js';
 
 const AIR_RHO = 1.2, AIR_MU = 1.8e-5;
 export const SCFH = 7.8658e-6; // m^3/s per standard cubic foot per hour
@@ -1025,15 +1025,22 @@ export function simulate(spec, cb = {}) {
     ctx.warnings.push(`A liquid plug (${(ctx.plug.V * 1e9).toFixed(1)} µL) is still held in the bore between s = ${(t.a * 1e3).toFixed(1)} and ${(t.b * 1e3).toFixed(1)} mm at the end of the process. Stronger air (higher flow or capture) or a vacuum step would clear it.`);
   }
   const metrics = computeMetrics(ctx, stages);
+  metrics.pools = ctx.poolLog || [];
   if (ctx.layers.length) {
     // two-coat run: the final film state is the topcoat; the basecoat was frozen when the topcoat
     // went on. Report both and the total dry stack (mean over the evaluated zone).
     const base = ctx.layers[0];
     metrics.layers = [
-      { role: 'base', name: base.name, dry: base.metrics.dry, coverage: base.metrics.coverage, cureMean: base.metrics.cureMean, cureOn: base.cureOn, wetLeftUl: base.wetLeftUl },
+      { role: 'base', name: base.name, dry: base.metrics.dry, coverage: base.metrics.coverage, cureMean: base.metrics.cureMean, cureOn: base.cureOn, wetLeftUl: base.wetLeftUl, solidsUl: base.solidsUl },
       { role: 'top', name: ctx.coat.name, dry: metrics.dry, coverage: metrics.coverage, cureMean: metrics.cureMean, cureOn: ctx.coat.cure.model !== 'none' },
     ];
     metrics.totalDryMean = base.metrics.dry.mean + metrics.dry.mean;
+    // the cured film the part ends up with is the stack: its uniformity is what the process is
+    // judged by (the topcoat follows the basecoat's axial trend, or can level it out)
+    const stackField = new Float64Array(geo.N);
+    for (let k = 0; k < geo.N; k++) stackField[k] = base.metrics.dryField[k] + metrics.dryField[k];
+    metrics.stack = fieldZoneStats(geo, metrics.zoneMm, stackField);
+    metrics.layerStats = [fieldZoneStats(geo, metrics.zoneMm, base.metrics.dryField), fieldZoneStats(geo, metrics.zoneMm, metrics.dryField)];
   } else if (ctx.topcoat) {
     ctx.warnings.push('A top coat is set up but no stage applies it: set "Coat" to "Top coat" on the stage that applies it.');
   }
@@ -1060,6 +1067,7 @@ function settlePools(ctx, when) {
       const uMin = Math.sqrt((4 * fs.gamma) / (AIR_RHO * geo.rHyd[side ? geo.Ni - 1 : 0]));
       const dJ = ctx.crossJetDia || 1.5e-3;
       const scfhMin = (uMin * Math.PI * dJ * dJ / 4) / SCFH;
+      (ctx.poolLog ||= []).push({ when, side, uL: P.V * 1e9 });
       ctx.poolReport = { side, uL: P.V * 1e9, dryUm: eq, reachMm: reach * 1e3, jet: uMin, jetScfh: scfhMin, jetDiaMm: dJ * 1e3 };
       ctx.warnings.push(`About ${(P.V * 1e9).toFixed(2)} µL of coating is pooled at the ${side === 1 ? 'tip' : 'top'} opening ${when} (held by surface tension; it dries to a thick deposit of ~${eq.toFixed(1)} µm dry over the last ${(reach * 1e3).toFixed(1)} mm). Horizontal jets above ~${scfhMin.toFixed(1)} SCFH (through ${(dJ * 1e3).toFixed(1)} mm nozzles) at that opening would blow it out.`);
       for (const k of cells) { fs.h[k] += P.V / A; fs.m[k] += P.M / A; }
@@ -1090,7 +1098,7 @@ function switchToTopcoat(ctx, doneStages, st) {
   let wetLeft = 0, solids = 0;
   for (let k = 0; k < geo.N; k++) if (!fs.isVoid[k]) { wetLeft += Math.max(0, fs.h[k] - fs.hp - fs.m[k]) * geo.area[k]; solids += fs.m[k] * geo.area[k]; }
   if (wetLeft > 0.25 * solids && wetLeft > 1e-11) ctx.warnings.push(`The base coat still held ${(wetLeft * 1e9).toFixed(2)} µL of solvent when "${st.label || st.type}" applied the top coat (not dry): lengthen or heat the base coat cure.`);
-  ctx.layers.push({ name: base.name, coating: ctx.spec.coating, coat: base, dry: Float32Array.from(dry), alpha: Float32Array.from(fs.alpha), metrics: computeMetrics(ctx, doneStages), cureOn: base.cure.model !== 'none', wetLeftUl: wetLeft * 1e9, t: fs.t });
+  ctx.layers.push({ name: base.name, coating: ctx.spec.coating, coat: base, dry: Float32Array.from(dry), alpha: Float32Array.from(fs.alpha), metrics: computeMetrics(ctx, doneStages), cureOn: base.cure.model !== 'none', wetLeftUl: wetLeft * 1e9, solidsUl: solids * 1e9, t: fs.t });
   // restart the film with the topcoat
   const top = ctx.topcoat;
   ctx.coat = top; fs.coat = top; fs.gamma = (top.d + top.p) * 1e-3; fs.rho = top.rho; fs.srcPhi = top.solids;

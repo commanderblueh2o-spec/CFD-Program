@@ -7,6 +7,8 @@ import { FilmSolver } from '../src/core/film.js';
 import { coatingMesh, meshVolume, heldBody } from '../src/core/drawn.js';
 import { diffSpecs, resampleField, diffStats } from '../src/core/compare.js';
 import { fitParameter } from '../src/core/calibrate.js';
+import { OPT_LEVERS, applyLevers, readLevers, leverToUnit, leverFromUnit, scoreTwoCoat, compassSearch, nelderMeadBox, twoCoatStageRoles } from '../src/core/optimize.js';
+import { fieldZoneStats } from '../src/core/metrics.js';
 import { COATINGS, SUBSTRATES, contactAngleOWRK } from '../src/core/materials.js';
 import { viscosity, levelingRate, jeffreysDrainage, dipFilmOuter, brethertonFilm, capillaryLength, dipSpeedAt, dipWithdrawTable, dipPositionAt } from '../src/core/physics.js';
 
@@ -573,6 +575,71 @@ test('calibration search: power laws converge in a few runs; out-of-range, flat 
   let bad = false; try { await fitParameter({ lo: 1, hi: 1, target: 2, evaluate: law }); } catch { bad = true; }
   assert(bad, 'an empty range is rejected');
   return `x^2/3: ${r.runs} runs; 1/(E+E0): ${r2.runs} runs; exp(T): ${r3.runs} runs`;
+});
+
+test('zone statistics of a thickness field: linear axial profile gives the exact mean, CoV and end-thirds ratio', () => {
+  const spec = { geometry: { type: 'catheter', length: 30, od: 3, id: 2 }, surface: 'inner', grid: { ns: 60, nphi: 16 } };
+  const geo = buildGeometry(spec);
+  // h = 1 + s/10 mm⁻¹ (µm) over the zone 3–27 mm, uniform around; 5 µm deposit beyond the zone
+  const f = new Float64Array(geo.N);
+  for (let i = 0; i < geo.Ni; i++) for (let j = 0; j < geo.Nj; j++) f[i * geo.Nj + j] = geo.s[i] * 1e3 > 27 ? 5 : 1 + geo.s[i] * 1e2;
+  const z = fieldZoneStats(geo, [3, 27], f);
+  const rows = geo.s.filter((s) => s * 1e3 >= 3 && s * 1e3 <= 27).map((s) => 1 + s * 1e2);
+  const mean = rows.reduce((a, b) => a + b, 0) / rows.length;
+  const sd = Math.sqrt(rows.reduce((a, b) => a + (b - mean) ** 2, 0) / rows.length);
+  near(z.mean, mean, 1e-9, 'mean'); near(z.cov, sd / mean, 1e-9, 'CoV');
+  const n3 = Math.floor(rows.length / 3), avg = (a) => a.reduce((x, y) => x + y, 0) / a.length;
+  near(z.axialRatio, avg(rows.slice(-n3)) / avg(rows.slice(0, n3)), 1e-9, 'axial ratio');
+  near(z.tipDepositMax, 5, 1e-12, 'tip deposit'); near(z.tipDepositRatio, 5 / mean, 1e-9, 'tip deposit ratio');
+  return `mean ${z.mean.toFixed(3)} µm, CoV ${(z.cov * 100).toFixed(1)}% (analytic ${((sd / mean) * 100).toFixed(1)}%), axial ${z.axialRatio.toFixed(3)}×`;
+});
+
+test('optimizer bookkeeping: levers map to the two-coat stages and back; settings are clamped to the machine limits', () => {
+  const p = getPreset('saiccs_pud_ha');
+  const roles = twoCoatStageRoles(p);
+  assert(p.stages[roles.baseFill].coat !== 'top' && p.stages[roles.topFill].coat === 'top', 'fill roles');
+  assert(p.stages[roles.baseCure].type === 'airflow' && roles.baseCure < roles.topFill && roles.topCure > roles.topFill, 'cure roles');
+  const r0 = readLevers(p);
+  near(r0.baseMuCp, 5, 1e-12, 'base viscosity in cP'); near(r0.topMuCp, 500, 1e-12, 'top viscosity in cP');
+  const q = applyLevers(p, { topWithdraw: 0.37, topCureC: 95, baseAirScfh: 10, topMuCp: 700, baseCureS: 301 });
+  const r1 = readLevers(q);
+  near(r1.topWithdraw, 0.37, 1e-12, 'withdraw'); near(r1.topCureC, 80, 1e-12, 'air temperature clamped to 80 °C');
+  near(r1.baseAirScfh, 20, 1e-12, 'heated air clamped to 20 SCFH'); near(r1.topMuCp, 700, 1e-12, 'top viscosity');
+  near(r1.baseCureS, 300, 1e-12, 'time rounded to 5 s');
+  assert(q.stages[roles.topCure].airTempC === 80 && p.stages[roles.topCure].airTempC === 60, 'applied to a copy');
+  for (const id of Object.keys(OPT_LEVERS)) for (const u of [0, 0.3, 1]) near(leverToUnit(id, leverFromUnit(id, u)) + 1, u + 1, 1e-12, id);
+  return `${Object.keys(OPT_LEVERS).length} levers; log scale for ${Object.keys(OPT_LEVERS).filter((k) => OPT_LEVERS[k].log).join(', ')}`;
+});
+
+test('optimizer searches: compass and Nelder–Mead find a bounded minimum (interior and on a bound) within the run budget', async () => {
+  // anisotropic quadratic, minimum at (0.3, 0.7, 1.4 → bound 1)
+  const f = (u) => (u[0] - 0.3) ** 2 + 4 * (u[1] - 0.7) ** 2 + 0.5 * (u[2] - 1.4) ** 2 + 0.3 * (u[0] - 0.3) * (u[1] - 0.7);
+  const fmin = 0.5 * 0.4 ** 2;
+  const c = await compassSearch(f, [0.5, 0.5, 0.5], { maxRuns: 60, step: 0.25, minStep: 0.01 });
+  const cp = await compassSearch(async (u) => f(u), [0.5, 0.5, 0.5], { maxRuns: 60, step: 0.25, minStep: 0.01, parallel: true });
+  const n = await nelderMeadBox(f, [0.5, 0.5, 0.5], { maxRuns: 80, step: 0.2 });
+  for (const [name, r] of [['compass', c], ['compass ∥', cp], ['Nelder–Mead', n]]) {
+    assert(r.runs <= 80, `${name} budget`);
+    assert(r.f - fmin < 2e-3, `${name}: f ${r.f} vs ${fmin}`);
+    assert(Math.abs(r.u[0] - 0.3) < 0.05 && Math.abs(r.u[1] - 0.7) < 0.03 && r.u[2] > 0.97, `${name}: u ${r.u}`);
+  }
+  return `compass ${c.runs} runs (f−fmin ${(c.f - fmin).toExponential(1)}), parallel ${cp.runs}, Nelder–Mead ${n.runs} (${(n.f - fmin).toExponential(1)})`;
+});
+
+test('optimizer score: stack CoV plus penalties for under-cure, coverage, a wet base coat and a tip pool', () => {
+  const lay = (cure, cov = 1) => ({ dry: { mean: 1, cov: 0.2 }, coverage: cov, cureMean: cure, cureOn: true, wetLeftUl: 0, solidsUl: 1 });
+  const mk = (o = {}) => ({ metrics: { layers: [{ ...lay(0.95), ...o.base }, lay(o.topCure ?? 0.95)], stack: { mean: 2, cov: 0.15, p5: 1, p95: 3, axialRatio: 1.2, tipDepositRatio: 2 }, pools: o.pools || [] }, stageInfo: [{ tEnd: 600 }] });
+  const ok = scoreTwoCoat(mk());
+  assert(ok.feasible && Math.abs(ok.score - 0.15) < 1e-12, 'feasible run scores its stack CoV');
+  const under = scoreTwoCoat(mk({ topCure: 0.7 }));
+  assert(!under.feasible && Math.abs(under.score - (0.15 + 3 * 0.2)) < 1e-12, 'under-cure penalty');
+  const wet = scoreTwoCoat(mk({ base: { wetLeftUl: 0.5 } }));
+  assert(!wet.feasible && Math.abs(wet.score - (0.15 + 0.25)) < 1e-12, 'wet base penalty');
+  const pool = scoreTwoCoat(mk({ pools: [{ uL: 1.3 }] }));
+  assert(!pool.feasible && Math.abs(pool.score - (0.15 + 0.5)) < 1e-12, 'tip pool penalty');
+  const slow = scoreTwoCoat(mk(), { cycleCapS: 480 });
+  assert(slow.feasible && Math.abs(slow.score - (0.15 + 0.05 * 2)) < 1e-12, 'cycle-time soft cap');
+  return 'penalties as weighted';
 });
 
 run();
