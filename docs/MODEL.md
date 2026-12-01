@@ -62,6 +62,9 @@ a volume-weighted mean of what the cell kept and what flowed in, so φ stays bet
 - **Air jet from SCFH:** Q = SCFH × 7.866·10⁻⁶ m³/s × T_jet/293 K, U_jet = Q/(πd²/4). The flow entering the bore is the capture fraction × Q (default 0.2: most of a free jet spills around the opening). A blocked bore feels the pressure capture × ½ρU_jet².
 - **Cross-jet misalignment:** a jet at angle ψ to the bevel face adds a shear of 4 τ_x sin ψ e^{−d/reach} toward the edge (τ_x = 0.0035 ρU²).
 
+## 4a'. Two-coat processes (base coat + top coat)
+`spec.topcoat = { coating, coatingOverrides }` adds a second coating. Stages that apply liquid carry `coat: 'base' | 'top'`; when the first `top` stage starts, the base coat is frozen as a solid layer: any pool still held at an opening dries where it sits, the base coat's dry film (solids height less cure shrinkage), cure state and metrics are kept (`result.layers[0]`, `metrics.layers`), and a warning is given if more solvent than a quarter of its solids is still in it. The solver then restarts from the precursor film with the top coat's properties; the part keeps its temperature, and the top coat wets the dried base-coat film (`filmSurface` of the base coating, OWRK), not the plasma-treated plastic. The base coat is assumed thin and set (it does not change the bore or flow again). Frames carry `layer` (0 base, 1 top); the final metrics describe the top coat, plus `metrics.totalDryMean` (base + top). Viscosities are shown in cP (1 cP = 1 mPa·s).
+
 ## 4b. Heat
 Each cell carries a part temperature T_p that relaxes toward the local air temperature: dT_p/dt = (T_air − T_p)/τ, with τ the part heat-up time constant (default 30 s). Viscosity, evaporation and cure all use T_p.
 - **Oven or room:** T_air is the stage temperature.

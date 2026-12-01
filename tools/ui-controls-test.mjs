@@ -29,6 +29,27 @@ await p.locator('.profio input[type=file]').setInputFiles({ name: 'bad.csv', mim
 await p.waitForTimeout(300);
 const ok4 = (await p.textContent('#toast')).includes('Could not import') && (await p.evaluate(() => JSON.parse(localStorage.getItem('coatsim.spec')).geometry.points.length)) === 4;
 console.log(`bad profile rejected ${ok4 ? 'OK' : 'FAIL'}`);
+// Two-coat preset: the top coat has its own viscosity slider (in cP), coating stages have a
+// "Coat" select, and removing / re-adding the top coat updates the stages
+await p.selectOption('#preset', 'saiccs_pud_ha');
+await p.waitForTimeout(200);
+const heads = await p.$$('.stage-head'); await heads[3].click();
+const coatSel = await p.$eval('.stage-body select', (el) => el.value);
+const subs = await p.$$eval('#matForm .subhead', (els) => els.map((e) => e.textContent));
+const units = await p.$$eval('#matForm .srow', (els) => els.filter((e) => /Viscosity/.test(e.textContent)).map((e) => e.textContent.includes('cP')));
+// the second "Viscosity" slider is the top coat's
+const visc = await p.$$('#matForm .srow');
+let topRow = null, seen = 0; for (const r of visc) { if (/Viscosity/.test(await r.textContent()) && ++seen === 2) topRow = r; }
+await topRow.$eval('input[type=range]', (el) => { el.value = el.max; el.dispatchEvent(new Event('input')); el.dispatchEvent(new Event('change')); });
+const s5 = await p.evaluate(() => JSON.parse(localStorage.getItem('coatsim.spec')));
+const ok5 = coatSel === 'top' && subs.join('|') === 'Base coat|Top coat' && units.length === 2 && units.every(Boolean)
+  && s5.topcoat.coatingOverrides.mu0 > 0.5 && Math.abs((s5.coatingOverrides?.mu0 ?? 0.005) - 0.005) < 1e-9;
+await p.click('text=Remove the top coat');
+const s6 = await p.evaluate(() => JSON.parse(localStorage.getItem('coatsim.spec')));
+await p.click('text=+ Add a top coat');
+const s7 = await p.evaluate(() => JSON.parse(localStorage.getItem('coatsim.spec')));
+const ok6 = !s6.topcoat && s6.stages.every((st) => !st.coat) && s7.topcoat?.coating === 'ha_thermal' && s7.stages[3].coat === 'top';
+console.log(`two-coat: stage 4 applies ${coatSel}, panels ${subs.join(' + ')}, viscosity in cP ${units.every(Boolean)}, top-coat slider -> ${s5.topcoat.coatingOverrides.mu0} Pa·s ${ok5 ? 'OK' : 'FAIL'}; remove / add top coat ${ok6 ? 'OK' : 'FAIL'}`);
 console.log('errors:', errors.length ? errors : 'none');
 await b.close();
-if (!ok1 || !ok2 || !ok3 || !ok4 || errors.length) process.exit(1);
+if (!ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 || errors.length) process.exit(1);

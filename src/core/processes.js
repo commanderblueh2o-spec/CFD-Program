@@ -4,9 +4,9 @@
 
 import { buildGeometry, gravityBody, rowOfS } from './geometry.js';
 import { FilmSolver } from './film.js';
-import { resolveCoating, resolveSubstrate, activatedSubstrate, contactAngleOWRK, wenzel } from './materials.js';
+import { resolveCoating, resolveSubstrate, activatedSubstrate, contactAngleOWRK, wenzel, resolveTopcoat, coatFilmSurface } from './materials.js';
 import { dipFilmOuter, brethertonFilm, capillaryLength, ellipseResistance, viscosity, G0, dipSpeedAt, dipWithdrawTable, dipPositionAt } from './physics.js';
-import { computeMetrics } from './metrics.js';
+import { computeMetrics, dryThickness } from './metrics.js';
 
 const AIR_RHO = 1.2, AIR_MU = 1.8e-5;
 export const SCFH = 7.8658e-6; // m^3/s per standard cubic foot per hour
@@ -80,7 +80,7 @@ export function makeContext(spec) {
   const coat = resolveCoating(spec);
   const sub = resolveSubstrate(spec);
   const fs = new FilmSolver(geo, coat, { precursor: (spec.precursorUm || 0.05) * 1e-6, tauHeat: spec.heatUpSeconds || 30 });
-  const ctx = { spec, geo, coat, sub, fs, act: new Float64Array(geo.N), holdHours: 0 };
+  const ctx = { spec, geo, coat, sub, fs, act: new Float64Array(geo.N), holdHours: 0, topcoat: resolveTopcoat(spec), onTop: false, layers: [] };
   // cumulative cross-section area along the lumen (for plug kinematics)
   // (the bevelled rows only count the uncut part of the section, `holdArea`, which is what the
   // drawn liquid bodies hold too)
@@ -931,7 +931,7 @@ export function frameOf(ctx, stIndex, label) {
   const { fs } = ctx;
   const held = heldLiquid(ctx);
   return {
-    t: fs.t, stage: stIndex, label,
+    t: fs.t, stage: stIndex, label, layer: ctx.onTop ? 1 : 0,
     h: Float32Array.from(fs.h), m: Float32Array.from(fs.m), alpha: Float32Array.from(fs.alpha),
     mask: Uint8Array.from(fs.mask), T: Float32Array.from(fs.Tf), aux: { ...(ctx.aux || {}), pool: fs.pool ? [fs.pool[0].V, fs.pool[1].V] : [0, 0], ...(held ? { held } : {}) },
   };
@@ -956,6 +956,7 @@ export function simulate(spec, cb = {}) {
     const st = stages[si];
     const impl = STAGES[st.type];
     if (!impl) throw new Error('Unknown stage ' + st.type);
+    if (st.coat === 'top' && ctx.topcoat && !ctx.onTop) switchToTopcoat(ctx, stages.slice(0, si), st);
     clearFields(fs);
     applyEnv(ctx, st, fs.t);
     lumenEvapFactor(ctx, false);
@@ -1018,6 +1019,34 @@ export function simulate(spec, cb = {}) {
     doneEst += est[si];
     if (cb.onProgress) cb.onProgress(doneEst / totalEst, `${st.label || st.type} complete`);
   }
+  settlePools(ctx, 'at the end of the process');
+  if (ctx.plug && !ctx.plug.done) {
+    const t = ctx.trapped;
+    ctx.warnings.push(`A liquid plug (${(ctx.plug.V * 1e9).toFixed(1)} µL) is still held in the bore between s = ${(t.a * 1e3).toFixed(1)} and ${(t.b * 1e3).toFixed(1)} mm at the end of the process. Stronger air (higher flow or capture) or a vacuum step would clear it.`);
+  }
+  const metrics = computeMetrics(ctx, stages);
+  if (ctx.layers.length) {
+    // two-coat run: the final film state is the topcoat; the basecoat was frozen when the topcoat
+    // went on. Report both and the total dry stack (mean over the evaluated zone).
+    const base = ctx.layers[0];
+    metrics.layers = [
+      { role: 'base', name: base.name, dry: base.metrics.dry, coverage: base.metrics.coverage, cureMean: base.metrics.cureMean, cureOn: base.cureOn, wetLeftUl: base.wetLeftUl },
+      { role: 'top', name: ctx.coat.name, dry: metrics.dry, coverage: metrics.coverage, cureMean: metrics.cureMean, cureOn: ctx.coat.cure.model !== 'none' },
+    ];
+    metrics.totalDryMean = base.metrics.dry.mean + metrics.dry.mean;
+  } else if (ctx.topcoat) {
+    ctx.warnings.push('A top coat is set up but no stage applies it: set "Coat" to "Top coat" on the stage that applies it.');
+  }
+  return {
+    spec, frames, history, stageInfo, metrics, warnings: [...new Set(ctx.warnings)],
+    layers: ctx.layers.map((L) => ({ name: L.name, coating: L.coating, coat: L.coat, dry: L.dry, alpha: L.alpha, t: L.t })),
+    geometry: serialiseGeometry(geo), stats: { ...fs.stats, wallSeconds: (Date.now() - t0wall) / 1000 },
+    theta: Float32Array.from(ctx.thetaField),
+  };
+}
+
+function settlePools(ctx, when) {
+  const { fs, geo } = ctx;
   if (fs.pool && geo.surface === 'inner') {
     for (const side of [0, 1]) {
       const P = fs.pool[side];
@@ -1032,21 +1061,46 @@ export function simulate(spec, cb = {}) {
       const dJ = ctx.crossJetDia || 1.5e-3;
       const scfhMin = (uMin * Math.PI * dJ * dJ / 4) / SCFH;
       ctx.poolReport = { side, uL: P.V * 1e9, dryUm: eq, reachMm: reach * 1e3, jet: uMin, jetScfh: scfhMin, jetDiaMm: dJ * 1e3 };
-      ctx.warnings.push(`About ${(P.V * 1e9).toFixed(2)} µL of coating is pooled at the ${side === 1 ? 'tip' : 'top'} opening at the end of the process (held by surface tension; it dries to a thick deposit of ~${eq.toFixed(1)} µm dry over the last ${(reach * 1e3).toFixed(1)} mm). Horizontal jets above ~${scfhMin.toFixed(1)} SCFH (through ${(dJ * 1e3).toFixed(1)} mm nozzles) at that opening would blow it out.`);
+      ctx.warnings.push(`About ${(P.V * 1e9).toFixed(2)} µL of coating is pooled at the ${side === 1 ? 'tip' : 'top'} opening ${when} (held by surface tension; it dries to a thick deposit of ~${eq.toFixed(1)} µm dry over the last ${(reach * 1e3).toFixed(1)} mm). Horizontal jets above ~${scfhMin.toFixed(1)} SCFH (through ${(dJ * 1e3).toFixed(1)} mm nozzles) at that opening would blow it out.`);
       for (const k of cells) { fs.h[k] += P.V / A; fs.m[k] += P.M / A; }
       P.V = 0; P.M = 0;
     }
   }
-  if (ctx.plug && !ctx.plug.done) {
-    const t = ctx.trapped;
-    ctx.warnings.push(`A liquid plug (${(ctx.plug.V * 1e9).toFixed(1)} µL) is still held in the bore between s = ${(t.a * 1e3).toFixed(1)} and ${(t.b * 1e3).toFixed(1)} mm at the end of the process. Stronger air (higher flow or capture) or a vacuum step would clear it.`);
-  }
-  const metrics = computeMetrics(ctx, stages);
-  return {
-    spec, frames, history, stageInfo, metrics, warnings: [...new Set(ctx.warnings)],
-    geometry: serialiseGeometry(geo), stats: { ...fs.stats, wallSeconds: (Date.now() - t0wall) / 1000 },
-    theta: Float32Array.from(ctx.thetaField),
-  };
+}
+
+// Two-coat processes: when the first stage marked `coat: 'top'` starts, the basecoat on the part
+// is frozen as a solid layer and the solver carries on with the topcoat liquid on top of it.
+//  - liquid still pooled at an opening dries where it sits (as at the end of a run);
+//  - the basecoat's dry film (solids height, less cure shrinkage), cure state and its metrics are
+//    kept as layer 0; any solvent still in it is reported (the topcoat would land on a wet base);
+//  - the film state restarts at the precursor film with the topcoat's properties; the part keeps
+//    its temperature (it comes out of the basecoat cure warm);
+//  - the surface the topcoat wets is the dried basecoat film (`coatFilmSurface`), not the plasma-
+//    treated plastic, so its contact angle follows the basecoat's surface energy (plasma
+//    activation of the plastic underneath no longer matters).
+// The basecoat is assumed thin and set, so it does not change the bore shape or flow again.
+function switchToTopcoat(ctx, doneStages, st) {
+  const { fs, geo } = ctx;
+  settlePools(ctx, 'when the top coat was applied');
+  if (ctx.plug && !ctx.plug.done) { ctx.warnings.push(`A ${(ctx.plug.V * 1e9).toFixed(1)} µL plug of base coat was still in the bore when the top coat was applied; it is treated as removed.`); ctx.plug.done = true; }
+  ctx.plug = null; ctx.trapped = null;
+  for (let k = 0; k < geo.N; k++) if (fs.mask[k] === 1) fs.mask[k] = 0;
+  const base = ctx.coat;
+  const dry = dryThickness(ctx);
+  let wetLeft = 0, solids = 0;
+  for (let k = 0; k < geo.N; k++) if (!fs.isVoid[k]) { wetLeft += Math.max(0, fs.h[k] - fs.hp - fs.m[k]) * geo.area[k]; solids += fs.m[k] * geo.area[k]; }
+  if (wetLeft > 0.25 * solids && wetLeft > 1e-11) ctx.warnings.push(`The base coat still held ${(wetLeft * 1e9).toFixed(2)} µL of solvent when "${st.label || st.type}" applied the top coat (not dry): lengthen or heat the base coat cure.`);
+  ctx.layers.push({ name: base.name, coating: ctx.spec.coating, coat: base, dry: Float32Array.from(dry), alpha: Float32Array.from(fs.alpha), metrics: computeMetrics(ctx, doneStages), cureOn: base.cure.model !== 'none', wetLeftUl: wetLeft * 1e9, t: fs.t });
+  // restart the film with the topcoat
+  const top = ctx.topcoat;
+  ctx.coat = top; fs.coat = top; fs.gamma = (top.d + top.p) * 1e-3; fs.rho = top.rho; fs.srcPhi = top.solids;
+  fs.h.fill(fs.hp); fs.m.fill(0); fs.alpha.fill(0); fs.mask.fill(0); fs.wetted.fill(0);
+  if (fs.pool) for (const P of fs.pool) { P.V = 0; P.M = 0; }
+  for (const key of ['deposited', 'evaporated', 'dripped', 'bathExchange']) fs.stats[key] = 0;
+  fs._applyVoid();
+  ctx.sub = coatFilmSurface(base); ctx.act.fill(0); ctx.holdHours = 0;
+  updateWetting(ctx);
+  ctx.onTop = true;
 }
 
 const STOP = { stop: true };

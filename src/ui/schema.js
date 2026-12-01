@@ -203,6 +203,8 @@ export const SUBSTRATE_OVERRIDES = [
 export const FIELDS = [
   { key: 'state', label: 'Coating state (animation)', unit: '' },
   { key: 'dry', label: 'Dry film thickness', unit: 'µm' },
+  { key: 'base', label: 'Base coat dry film', unit: 'µm', needsLayers: true },
+  { key: 'stack', label: 'Total dry stack (base + top)', unit: 'µm', needsLayers: true },
   { key: 'wet', label: 'Wet film thickness', unit: 'µm' },
   { key: 'alpha', label: 'Degree of cure', unit: '' },
   { key: 'temp', label: 'Part temperature', unit: '°C' },

@@ -45,6 +45,15 @@ export const COATINGS = {
     cure: { model: 'thermal', A1: 3.6e8, Ea1: 70, A2: 0, Ea2: 70, m: 1, n: 1, alphaGel: 0.35, refC: 60 }, shrink: 0.1,
     note: 'Hyaluronic-acid based lubricious coating, crosslinked by heat (60–80 °C)',
   },
+  pud_basecoat: {
+    name: 'Polyurethane dispersion basecoat (aqueous PUD)', solventM: 18, d: 28, p: 14, mu0: 0.005, rho: 1030, solids: 0.10, phiMax: 0.95,
+    evap0: 0.045, dHvap: 42, EaMu: 16, thick: 3,
+    // film formation (coalescence / self-crosslinking): ~3 min to 90 % at 60 °C; calibrate to the product
+    cure: { model: 'thermal', A1: 3.26e7, Ea1: 60, A2: 0, Ea2: 60, m: 1, n: 1, alphaGel: 0.5, refC: 60 }, shrink: 0.02,
+    // surface energy of the dried / cured basecoat film, which the topcoat then wets (carboxylated PU)
+    filmSurface: { name: 'PUD basecoat film', d: 36, p: 15, plasmaGain: 20, recoveryHours: 24, permanentFrac: 0.5 },
+    note: 'Water-based PU primer/tie layer under hydrophilic topcoats; viscosity a little above water',
+  },
   pvp_ipa: {
     name: 'Hydrophilic PVP (IPA, UV)', solventM: 60, d: 19, p: 4, mu0: 0.02, rho: 830, solids: 0.05, phiMax: 0.95,
     evap0: 0.25, dHvap: 45, EaMu: 18, thick: 4,
@@ -120,6 +129,20 @@ export function resolveCoating(spec) {
   const o = spec.coatingOverrides || {};
   const c = { ...base, ...o, cure: { ...base.cure, ...(o.cure || {}) } };
   return c;
+}
+
+// The topcoat of a two-coat process (spec.topcoat = { coating, coatingOverrides }), or null.
+export function resolveTopcoat(spec) {
+  const t = spec.topcoat;
+  if (!t || !t.coating) return null;
+  return resolveCoating({ coating: t.coating, coatingOverrides: t.coatingOverrides });
+}
+
+// The surface a later coat lands on: the dried basecoat film (its own surface energy if given,
+// else a dry film of the coating's solids with the liquid's surface energy as a stand-in).
+export function coatFilmSurface(c) {
+  const f = c.filmSurface || {};
+  return { name: f.name || `${c.name} film`, d: f.d ?? c.d, p: f.p ?? c.p, plasmaGain: f.plasmaGain ?? 20, recoveryHours: f.recoveryHours ?? 24, permanentFrac: f.permanentFrac ?? 0.5 };
 }
 
 export function resolveSubstrate(spec) {

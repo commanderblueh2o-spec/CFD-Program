@@ -1,6 +1,6 @@
 // CoatSim application controller.
 import { PRESETS, getPreset } from '../core/presets.js';
-import { SUBSTRATES, COATINGS, contactAngleOWRK, wenzel, resolveCoating, resolveSubstrate } from '../core/materials.js';
+import { SUBSTRATES, COATINGS, contactAngleOWRK, wenzel, resolveCoating, resolveSubstrate, resolveTopcoat, coatFilmSurface } from '../core/materials.js';
 import { buildGeometry, parseProfileCSV, profileToCSV } from '../core/geometry.js';
 import { frameLiquid, autoMagnifier } from '../core/drawn.js';
 import { capillaryLength } from '../core/physics.js';
@@ -184,11 +184,15 @@ function profileImportRow(g) {
 function partLength() { try { return buildGeometry({ ...state.spec, grid: { ns: 4, nphi: 8 } }).L * 1e3; } catch { return 0; } }
 
 // ---------------------------------------------------------------- Coating
-function coatingSliders() {
-  const sp = state.spec, c = resolveCoating(sp);
-  const ov = () => (sp.coatingOverrides = sp.coatingOverrides || {});
+// which: 'base' (spec.coating, the only coat of a single-coat process) or 'top' (spec.topcoat)
+function coatTarget(sp, which) { return which === 'top' ? sp.topcoat : sp; }
+function coatingSliders(which = 'base') {
+  const sp = state.spec, tg = coatTarget(sp, which);
+  if (!tg) return [];
+  const c = resolveCoating(tg);
+  const ov = () => (tg.coatingOverrides = tg.coatingOverrides || {});
   const out = [
-    { id: 'mu', def: { label: 'Viscosity', unit: 'mPa·s', min: 0.3, max: 1e5, sl: [1, 5000, 'log'], help: 'As applied, at 25 °C.' }, get: () => c.mu0 * 1e3, set: (v) => { ov().mu0 = v / 1e3; } },
+    { id: 'mu', def: { label: 'Viscosity', unit: 'cP', min: 0.3, max: 1e5, sl: [1, 5000, 'log'], help: 'As applied, at 25 °C (1 cP = 1 mPa·s; water ≈ 0.9 cP).' }, get: () => c.mu0 * 1e3, set: (v) => { ov().mu0 = v / 1e3; } },
     { id: 'gamma', def: { label: 'Surface tension', unit: 'mN/m', min: 10, max: 80, step: 0.1, sl: [18, 73, 'lin'], help: 'Lower tension wets better.' }, get: () => c.d + c.p, set: (v) => { const r = c.d / (c.d + c.p); ov().d = v * r; ov().p = v * (1 - r); } },
     { id: 'solids', def: { label: 'Solids content', unit: '%', min: 0.1, max: 100, sl: [0.5, 100, 'log'], help: 'Volume % of non-volatile material. Dry film ≈ wet film × solids.' }, get: () => c.solids * 100, set: (v) => { ov().solids = v / 100; if (v / 100 > c.phiMax) ov().phiMax = Math.min(1, v / 100); } },
     { id: 'evap', def: { label: 'Drying rate', unit: 'µm/s', min: 0, max: 20, sl: [0.005, 3, 'log'], help: 'Solvent evaporation of a flat film at 25 °C in still air.', disabled: c.solids >= c.phiMax }, get: () => c.evap0, set: (v) => { ov().evap0 = v; } },
@@ -206,29 +210,61 @@ function coatingSliders() {
   return out;
 }
 
+const APPLY_TYPES = ['dip', 'spray', 'drip', 'fill', 'vacuum'];
 function renderMaterials() {
   const box = $('#matForm'); box.innerHTML = '';
-  const sp = state.spec;
-  box.append(numberRow({ key: 'coating', label: 'Coating', kind: 'select', options: Object.entries(COATINGS).map(([k, v]) => [k, v.name]) }, sp.coating, (v) => { sp.coating = v; sp.coatingOverrides = {}; renderMaterials(); changed(); }));
+  const sp = state.spec, two = !!sp.topcoat;
+  const coatSel = (which) => {
+    const tg = coatTarget(sp, which);
+    return numberRow({ key: 'coating', label: two ? (which === 'top' ? 'Top coat' : 'Base coat') : 'Coating', kind: 'select', options: Object.entries(COATINGS).map(([k, v]) => [k, v.name]) }, tg.coating, (v) => { tg.coating = v; tg.coatingOverrides = {}; renderMaterials(); changed(); });
+  };
+  if (two) box.append(el('div', { class: 'subhead' }, 'Base coat'));
+  box.append(coatSel('base'));
   box.append(numberRow({ key: 'substrate', label: 'Part material', kind: 'select', options: Object.entries(SUBSTRATES).map(([k, v]) => [k, v.name]) }, sp.substrate, (v) => { sp.substrate = v; sp.substrateOverrides = {}; renderMaterials(); renderAdvanced(); changed(); }));
   box.append(el('div', { id: 'matInfo' }));
-  for (const s of coatingSliders()) box.append(sliderRow(s.def, s.get(), (v, dragging) => { s.set(v); changed(dragging); }));
-  const reset = el('button', { class: 'linkbtn', type: 'button' }, 'Reset coating to library values');
+  for (const s of coatingSliders('base')) box.append(sliderRow(s.def, s.get(), (v, dragging) => { s.set(v); changed(dragging); }));
+  const reset = el('button', { class: 'linkbtn', type: 'button' }, two ? 'Reset base coat to library values' : 'Reset coating to library values');
   reset.addEventListener('click', () => { sp.coatingOverrides = {}; renderMaterials(); changed(); });
   box.append(reset);
+  if (two) {
+    box.append(el('div', { class: 'subhead' }, 'Top coat'));
+    box.append(coatSel('top'));
+    box.append(el('div', { id: 'matInfoTop' }));
+    for (const s of coatingSliders('top')) box.append(sliderRow(s.def, s.get(), (v, dragging) => { s.set(v); changed(dragging); }));
+    const r2 = el('button', { class: 'linkbtn', type: 'button' }, 'Reset top coat to library values');
+    r2.addEventListener('click', () => { sp.topcoat.coatingOverrides = {}; renderMaterials(); changed(); });
+    const rm = el('button', { class: 'linkbtn', type: 'button' }, 'Remove the top coat (single-coat process)');
+    rm.addEventListener('click', () => { delete sp.topcoat; for (const st of sp.stages) delete st.coat; renderMaterials(); renderStages(); changed(); });
+    box.append(r2, rm);
+  } else {
+    const add = el('button', { class: 'linkbtn', type: 'button', title: 'Base coat + top coat: stages set to "Top coat" apply the second coating onto the dried base coat.' }, '+ Add a top coat (two-coat process)');
+    add.addEventListener('click', () => {
+      sp.topcoat = { coating: 'ha_thermal', coatingOverrides: {} };
+      const ap = sp.stages.filter((st) => APPLY_TYPES.includes(st.type));
+      if (ap.length > 1) ap[ap.length - 1].coat = 'top';
+      renderMaterials(); renderStages(); changed();
+      toast(ap.length > 1 ? 'Top coat added: the last coating stage now applies it.' : 'Top coat added: add a coating stage and set its "Coat" to "Top coat".');
+    });
+    box.append(add);
+  }
   renderMaterialInfo();
 }
 
 function renderMaterialInfo() {
   const box = $('#matInfo'); if (!box) return;
   const c = resolveCoating(state.spec), s = resolveSubstrate(state.spec);
-  const th = (wenzel(contactAngleOWRK(s, c), state.spec.roughness || 1) * 180) / Math.PI;
-  const lc = capillaryLength((c.d + c.p) * 1e-3, c.rho) * 1e3;
-  const cls = th < 20 ? 'good' : th < 60 ? 'ok' : 'bad';
-  const note = th < 20 ? 'spreads well' : th < 60 ? 'wets' : th < 90 ? 'poor wetting — plasma recommended' : 'beads up — plasma needed';
-  const plasma = state.spec.stages.some((x) => x.type === 'plasma');
-  box.innerHTML = `<div class="wet-chip ${cls}"><b>${th.toFixed(0)}°</b> contact angle on untreated ${esc(s.name.replace(/ \(.*\)/, ''))} — ${note}${plasma ? ' <span class="muted">(the plasma stage lowers it)</span>' : ''}</div>
+  const chip = (c, s, on, after) => {
+    const th = (wenzel(contactAngleOWRK(s, c), state.spec.roughness || 1) * 180) / Math.PI;
+    const lc = capillaryLength((c.d + c.p) * 1e-3, c.rho) * 1e3;
+    const cls = th < 20 ? 'good' : th < 60 ? 'ok' : 'bad';
+    const note = th < 20 ? 'spreads well' : th < 60 ? 'wets' : th < 90 ? 'poor wetting — plasma recommended' : 'beads up — plasma needed';
+    return `<div class="wet-chip ${cls}"><b>${th.toFixed(0)}°</b> contact angle on ${on} — ${note}${after}</div>
     <div class="hint">${c.cure.model === 'thermal' ? 'Heat-cured' : c.cure.model === 'uv' ? 'UV-cured' : 'Non-curing'} · capillary length ${lc.toFixed(1)} mm</div>`;
+  };
+  const plasma = state.spec.stages.some((x) => x.type === 'plasma');
+  box.innerHTML = chip(c, s, `untreated ${esc(s.name.replace(/ \(.*\)/, ''))}`, plasma ? ' <span class="muted">(the plasma stage lowers it)</span>' : '');
+  const top = resolveTopcoat(state.spec), bt = $('#matInfoTop');
+  if (top && bt) { const fsurf = coatFilmSurface(c); bt.innerHTML = chip(top, fsurf, `the dried base coat (${esc(fsurf.name)})`, ''); }
 }
 
 // ---------------------------------------------------------------- Process stages
@@ -247,9 +283,11 @@ function stageSummary(st) {
     default: return '';
   }
 }
+// stage summary with the coat it applies in a two-coat process (BC / TC)
+function stageSum(st) { return (state.spec.topcoat && APPLY_TYPES.includes(st.type) ? (st.coat === 'top' ? 'TC · ' : 'BC · ') : '') + stageSummary(st); }
 // older setups may give the jets in m/s; show everything in SCFH
 function jetScfh(s) { if (s.crossJetScfh > 0) return s.crossJetScfh; if (s.crossJetSpeed > 0) { const d = (s.crossJetDiaMm || 1.5) * 1e-3; return (s.crossJetSpeed * Math.PI * d * d / 4) / 7.8658e-6; } return 0; }
-function updateStageSummaries() { document.querySelectorAll('.stage').forEach((n, i) => { const st = state.spec.stages[i]; if (st) n.querySelector('.sum').textContent = stageSummary(st); }); }
+function updateStageSummaries() { document.querySelectorAll('.stage').forEach((n, i) => { const st = state.spec.stages[i]; if (st) n.querySelector('.sum').textContent = stageSum(st); }); }
 
 function fieldVisible(st, d) {
   const vals = withDefaults(st, state.spec.geometry);
@@ -270,7 +308,7 @@ function renderStages() {
     const card = el('div', { class: 'stage' + (state.openStage === i ? ' open' : '') });
     card.style.setProperty('--stc', SERIES[(sch.color - 1) % SERIES.length]);
     const head = el('div', { class: 'stage-head' });
-    head.innerHTML = `<span class="num">${i + 1}</span><span class="ttl">${esc(st.label || sch.name)}</span><span class="sum">${esc(stageSummary(st))}</span>`;
+    head.innerHTML = `<span class="num">${i + 1}</span><span class="ttl">${esc(st.label || sch.name)}</span><span class="sum">${esc(stageSum(st))}</span>`;
     const mk = (t, title, fn) => { const b = el('button', { class: 'ibtn', type: 'button', title }, t); b.addEventListener('click', (e) => { e.stopPropagation(); fn(); }); return b; };
     const tools = el('span', { class: 'tools' });
     tools.append(mk('↑', 'Move up', () => { if (i > 0) { [stages[i - 1], stages[i]] = [stages[i], stages[i - 1]]; state.openStage = i - 1; renderStages(); changed(); } }));
@@ -283,6 +321,9 @@ function renderStages() {
       const body = el('div', { class: 'stage-body' });
       body.append(el('div', { class: 'hint' }, esc(sch.help)));
       const vals = withDefaults(st, state.spec.geometry);
+      if (state.spec.topcoat && APPLY_TYPES.includes(st.type)) {
+        body.append(numberRow({ key: 'coat', label: 'Coat', kind: 'select', options: [['base', 'Base coat'], ['top', 'Top coat']], help: 'Which coating this stage applies. The first top-coat stage starts on the dried base coat.' }, st.coat || 'base', (v) => { st.coat = v; renderStages(); changed(); }));
+      }
       const set = (d) => (v, dragging) => {
         st[d.key] = v;
         // first switch to a dip speed profile: start from a sensible slow-down of the current speed
@@ -419,7 +460,7 @@ function onResult(res, spec, opts) {
   state.result = res;
   res._id = `${Date.now().toString(36)}-${jobId}`;
   state.resultSpecKey = specKey(spec);
-  prepareResult(res);
+  prepareResult(res); refreshFieldOptions();
   view3d.setGeometry(res.geometry);
   $('#empty3d').style.display = 'none';
   renderResultsPanel(); updateTimeline(); updateHistory();
@@ -427,12 +468,16 @@ function onResult(res, spec, opts) {
   state.p = 0; updateViews();
   setPlaying(true);
   const m = res.metrics;
-  toast(`Done in ${res.stats.wallSeconds.toFixed(1)} s — dry film ${fmt(m.dry.mean)} µm, coverage ${(m.coverage * 100).toFixed(0)}%. Playing the process…`);
+  toast(`Done in ${res.stats.wallSeconds.toFixed(1)} s — ${m.layers ? `base ${fmt(m.layers[0].dry.mean)} + top ${fmt(m.dry.mean)} µm dry` : `dry film ${fmt(m.dry.mean)} µm`}, coverage ${(m.coverage * 100).toFixed(0)}%. Playing the process…`);
 }
 
 // ---------------------------------------------------------------- frames, interpolation & fields
 function prepareResult(res) {
-  res._coat = resolveCoating(res.spec);
+  // two-coat runs: frames before the first top-coat stage carry the base coat (layer 0), later
+  // ones the top coat (layer 1) on the frozen base coat (res.layers[0])
+  const top = res.layers && res.layers.length ? resolveTopcoat(res.spec) : null;
+  res._coats = top ? [resolveCoating(res.spec), top] : [resolveCoating(res.spec)];
+  res._coat = res._coats[res._coats.length - 1]; // the coat the final metrics describe
   res._hp = (res.spec.precursorUm || 0.05) * 1e-6;
   const n = res.frames[0].h.length;
   res._buf = { h: new Float32Array(n), m: new Float32Array(n), alpha: new Float32Array(n), T: new Float32Array(n) };
@@ -449,8 +494,11 @@ function frameAt(p) {
   const a = F[i0], b = F[i1], B = res._buf;
   for (const key of ['h', 'm', 'alpha', 'T']) { const A0 = a[key], A1 = b[key], O = B[key]; for (let k = 0; k < O.length; k++) O[k] = A0[k] + (A1[k] - A0[k]) * f; }
   const near = f < 0.5 ? a : b;
-  return { h: B.h, m: B.m, alpha: B.alpha, T: B.T, mask: near.mask, t: a.t + (b.t - a.t) * f, label: near.label, stage: near.stage, aux: near.aux };
+  return { h: B.h, m: B.m, alpha: B.alpha, T: B.T, mask: near.mask, t: a.t + (b.t - a.t) * f, label: near.label, stage: near.stage, aux: near.aux, layer: near.layer || 0 };
 }
+function coatOf(fr) { const C = state.result._coats; return C[Math.min(C.length - 1, (fr && fr.layer) || 0)]; }
+// dry base coat (m) under the top coat in a two-coat run (0 before the top coat goes on)
+function baseDry(fr, k) { const L = state.result.layers; return L && L.length && fr.layer === 1 ? L[0].dry[k] : 0; }
 
 function fieldValues(fr, key) {
   const res = state.result, n = fr.h.length, out = new Float32Array(n);
@@ -460,10 +508,12 @@ function fieldValues(fr, key) {
     for (let k = 0; k < n; k++) out[k] = !r || (vm && vm[k]) ? NaN : d[k] - r[k];
     return out;
   }
-  const hp = res._hp, sh = res._coat.shrink || 0;
+  const hp = res._hp, sh = coatOf(fr).shrink || 0;
   for (let k = 0; k < n; k++) {
     const film = fr.h[k] > 4 * hp;
     switch (key) {
+      case 'base': out[k] = (fr.layer === 1 ? baseDry(fr, k) : film ? fr.m[k] * (1 - sh * fr.alpha[k]) : 0) * 1e6; break;
+      case 'stack': out[k] = (baseDry(fr, k) + (film ? fr.m[k] * (1 - sh * fr.alpha[k]) : 0)) * 1e6; break;
       case 'wet': out[k] = Math.max(0, fr.h[k] - hp) * 1e6; break;
       case 'dry': case 'state': out[k] = film ? fr.m[k] * (1 - sh * fr.alpha[k]) * 1e6 : 0; break;
       case 'phi': out[k] = film ? fr.m[k] / fr.h[k] : 0; break;
@@ -495,8 +545,9 @@ function liquidOf(fr) {
 function poolBody(fr) { return liquidOf(fr).body; }
 const HELD_TEXT = { fill: 'Bore filled', plug: 'Liquid plug', column: 'Liquid column held by capillarity', bath: 'Lumen below the bath meniscus' };
 
+const C_BASE = [0.58, 0.68, 0.62]; // dried / cured base coat with no top coat over it (sage)
 function stateColors(fr) {
-  const res = state.result, c = res._coat, n = fr.h.length, hp = res._hp;
+  const res = state.result, c = coatOf(fr), n = fr.h.length, hp = res._hp;
   const rgb = new Float32Array(3 * n), gloss = new Float32Array(n), opa = new Float32Array(n).fill(1);
   const canDry = c.solids < c.phiMax, curing = c.cure.model !== 'none';
   const pool = fr.aux && fr.aux.pool, geo = res.geometry, body = poolBody(fr);
@@ -504,7 +555,7 @@ function stateColors(fr) {
   for (let k = 0; k < n; k++) {
     if ((fr.mask && fr.mask[k] === 1) || inPool(k)) { rgb[3 * k] = 0.08; rgb[3 * k + 1] = 0.30; rgb[3 * k + 2] = 0.80; gloss[k] = 1; continue; } // flooded / bath / plug (the liquid body drawn over it is the see-through part)
     const w = fr.h[k] - hp;
-    if (w <= 3 * hp) continue;
+    if (w <= 3 * hp) { if (baseDry(fr, k) > 0.02e-6) { rgb[3 * k] = C_BASE[0]; rgb[3 * k + 1] = C_BASE[1]; rgb[3 * k + 2] = C_BASE[2]; gloss[k] = 0.2; } continue; }
     const t = clamp(0.5 + 0.45 * Math.log10(w / res._wetRef), 0, 1);
     let r = C_THIN[0] + (C_THICK[0] - C_THIN[0]) * t, g = C_THIN[1] + (C_THICK[1] - C_THIN[1]) * t, b = C_THIN[2] + (C_THICK[2] - C_THIN[2]) * t;
     const phi = fr.m[k] / fr.h[k];
@@ -524,13 +575,15 @@ function stateColors(fr) {
 
 // Hover text for one cell of the coating-state map
 function stateText(fr, k, bare) {
-  const res = state.result, c = res._coat, hp = res._hp;
+  const res = state.result, c = coatOf(fr), hp = res._hp, bd = baseDry(fr, k);
   if (fr.mask && fr.mask[k] === 1) return 'Liquid-filled (bath, plug or full bore)';
   if (bare && bare[k]) return 'Bare';
+  if (bd > 0 && fr.h[k] <= 4 * hp) return `Base coat only: <b>${fmt(bd * 1e6)}</b> µm dry (no top coat here)`;
   const wet = Math.max(0, fr.h[k] - hp) * 1e6, dry = fr.m[k] * (1 - (c.shrink || 0) * fr.alpha[k]) * 1e6;
   const phi = fr.m[k] / fr.h[k], dried = c.solids >= c.phiMax || phi >= c.phiMax - 0.02;
   const cure = c.cure.model !== 'none' ? ` · cure ${(fr.alpha[k] * 100).toFixed(0)}%` : '';
-  return dried ? `Dry film <b>${fmt(dry)}</b> µm${cure}` : `Liquid <b>${fmt(wet)}</b> µm wet (→ ${fmt(dry)} µm dry, ${(phi * 100).toFixed(0)}% solids)${cure}`;
+  const txt = dried ? `Dry film <b>${fmt(dry)}</b> µm${cure}` : `Liquid <b>${fmt(wet)}</b> µm wet (→ ${fmt(dry)} µm dry, ${(phi * 100).toFixed(0)}% solids)${cure}`;
+  return bd > 0 ? `Top coat: ${txt} · on ${fmt(bd * 1e6)} µm base coat` : txt;
 }
 
 function rangeOf(vals, key) {
@@ -542,7 +595,7 @@ function rangeOf(vals, key) {
   }
   let lo = Infinity, hi = -Infinity;
   for (const v of vals) { if (v < lo) lo = v; if (v > hi) hi = v; }
-  if (key === 'dry' || key === 'wet') {
+  if (key === 'dry' || key === 'wet' || key === 'base' || key === 'stack') {
     lo = 0;
     const s = Float32Array.from(vals).sort();
     const p = s[Math.min(s.length - 1, Math.floor(s.length * 0.995))];
@@ -614,7 +667,7 @@ function updateViews() {
   if (state.field === 'diff') {
     $('#legend').innerHTML = `<span class="lg-num" title="Final dry film of this run minus that of reference A: blue = thinner, orange = thicker">vs A ${fmt(range[0])}</span><i class="lg-grad" style="background:${gradientCSS('diverge')}"></i><span class="lg-num">+${fmt(range[1])} µm</span>`;
   } else if (state.field === 'state') {
-    $('#legend').innerHTML = `<span class="lg"><i style="background:linear-gradient(90deg,rgb(158,219,255),rgb(26,92,219))"></i>liquid (thin → thick)</span><span class="lg"><i style="background:rgb(230,204,148)"></i>dry</span>${res._coat.cure.model !== 'none' ? '<span class="lg"><i style="background:rgb(209,128,51)"></i>cured</span>' : ''}<span class="lg"><i style="background:#80858f"></i>bare</span>`;
+    $('#legend').innerHTML = `<span class="lg"><i style="background:linear-gradient(90deg,rgb(158,219,255),rgb(26,92,219))"></i>liquid (thin → thick)</span><span class="lg"><i style="background:rgb(230,204,148)"></i>dry</span>${res._coats.some((c) => c.cure.model !== 'none') ? '<span class="lg"><i style="background:rgb(209,128,51)"></i>cured</span>' : ''}${res.layers && res.layers.length ? '<span class="lg"><i style="background:rgb(148,173,158)"></i>base coat</span>' : ''}<span class="lg"><i style="background:#80858f"></i>bare</span>`;
   } else {
     $('#legend').innerHTML = `<span class="lg-num">${state.field !== 'temp' && state.field !== 'theta' ? 'bare · ' : ''}${fmt(range[0])}</span><i class="lg-grad" style="background:${gradientCSS(state.cmap)}"></i><span class="lg-num">${fmt(range[1])} ${fieldDef.unit}</span>`;
   }
@@ -636,7 +689,7 @@ function updateViews() {
   view3d.tilt = st ? st.tilt ?? defaultTilt(st.type, res.spec.geometry) : (res.spec.stages[0]?.tilt ?? defaultTilt(res.spec.stages[0]?.type, res.spec.geometry));
   const liq = liquidOf(fr), body = liq.body;
   let bare = null;
-  if (!['theta', 'temp', 'diff'].includes(state.field)) { bare = new Uint8Array(film.length); for (let k = 0; k < film.length; k++) bare[k] = fr.h[k] <= 4 * hp && !(fr.mask && fr.mask[k] === 1) && !(body && body.inBody[k]) ? 1 : 0; }
+  if (!['theta', 'temp', 'diff'].includes(state.field)) { bare = new Uint8Array(film.length); for (let k = 0; k < film.length; k++) bare[k] = fr.h[k] <= 4 * hp && !(fr.mask && fr.mask[k] === 1) && !(body && body.inBody[k]) && !((state.field === 'state' || state.field === 'base' || state.field === 'stack') && baseDry(fr, k) > 0.02e-6) ? 1 : 0; }
   const act = activityOf(fr, st);
   const fill = liq.fill, dfilm = liq.film;
   const LIQ = { rgb: [0.08, 0.30, 0.80], gloss: 1 };
@@ -717,7 +770,7 @@ function updateHistory() {
     ...(state.ref && state.ref.id !== res._id ? [{ name: 'Dry (A)', x: state.ref.history.t, y: state.ref.history.dry, color: SERIES[3], dash: true }] : [])] });
   chCure.set({ title: 'Degree of cure', xlabel: 't (s)', ylabel: 'α', markers, series: [{ name: 'Cure', x: t, y: H.map((h) => h.alpha), color: SERIES[2] }] });
   chTemp.set({ title: 'Part temperature (average)', xlabel: 't (s)', ylabel: '°C', markers, series: [{ name: 'Part', x: t, y: H.map((h) => h.Tpart ?? h.T), color: SERIES[3] }] });
-  chVisc.set({ title: 'Peak viscosity — film setting (log)', xlabel: 't (s)', ylabel: 'Pa·s', logY: true, markers, series: [{ name: 'Viscosity', x: t, y: H.map((h) => h.muMax), color: SERIES[6] }] });
+  chVisc.set({ title: 'Peak viscosity — film setting (log)', xlabel: 't (s)', ylabel: 'cP', logY: true, markers, series: [{ name: 'Viscosity', x: t, y: H.map((h) => h.muMax * 1e3), color: SERIES[6] }] });
 }
 
 // ---------------------------------------------------------------- timeline & playback
@@ -820,8 +873,10 @@ function finalDry(res) { if (!res._finalDry) res._finalDry = fieldValues(res.fra
 function refreshFieldOptions() {
   const sel = $('#field'), keep = state.field;
   sel.innerHTML = '';
-  for (const f of FIELDS) if (!f.needsRef || state.ref) sel.append(el('option', { value: f.key }, esc(f.label)));
-  sel.value = FIELDS.some((f) => f.key === keep && (!f.needsRef || state.ref)) ? keep : 'state';
+  const two = !!(state.result && state.result.layers && state.result.layers.length);
+  const ok = (f) => (!f.needsRef || state.ref) && (!f.needsLayers || two);
+  for (const f of FIELDS) if (ok(f)) sel.append(el('option', { value: f.key }, esc(two && f.key === 'dry' ? 'Top coat dry film' : f.label)));
+  sel.value = FIELDS.some((f) => f.key === keep && ok(f)) ? keep : 'state';
   state.field = sel.value;
 }
 function diffColors(vals, M) {
@@ -836,7 +891,7 @@ function diffColors(vals, M) {
 }
 
 // Plain-language label and values for one setting difference (A → this run)
-const COAT_KEYS = { mu0: ['Viscosity', 'mPa·s', 1e3], solids: ['Solids content', '%', 100], phiMax: ['Max. solids (dry)', '%', 100], evap0: ['Drying rate', 'µm/s', 1], d: ['Surface tension (dispersive)', 'mN/m', 1], p: ['Surface tension (polar)', 'mN/m', 1] };
+const COAT_KEYS = { mu0: ['Viscosity', 'cP', 1e3], solids: ['Solids content', '%', 100], phiMax: ['Max. solids (dry)', '%', 100], evap0: ['Drying rate', 'µm/s', 1], d: ['Surface tension (dispersive)', 'mN/m', 1], p: ['Surface tension (polar)', 'mN/m', 1] };
 function describeDiffs(a, b) {
   const out = [], seen = new Set();
   const na = a.stages?.length || 0, nb = b.stages?.length || 0;
@@ -865,7 +920,13 @@ function describeDiffs(a, b) {
       const [lab, unit, sc] = COAT_KEYS[m[1]] || [m[1], '', 1];
       const res = (sp) => { try { return resolveCoating(sp)[m[1]]; } catch { return undefined; } };
       out.push({ label: `Coating — ${lab}`, a: val(d.a ?? res(a), sc, unit), b: val(d.b ?? res(b), sc, unit) });
-    } else if (d.path === 'coating') out.push({ label: 'Coating', a: COATINGS[d.a]?.name || d.a, b: COATINGS[d.b]?.name || d.b });
+    } else if ((m = d.path.match(/^topcoat\.coatingOverrides\.(\w+)/))) {
+      if (m[1] === 'cure') { if (!seen.has('tcure')) out.push({ label: 'Top coat — cure kinetics', a: 'A', b: 'changed' }); seen.add('tcure'); continue; }
+      const [lab, unit, sc] = COAT_KEYS[m[1]] || [m[1], '', 1];
+      const res = (sp) => { try { return resolveTopcoat(sp)?.[m[1]]; } catch { return undefined; } };
+      out.push({ label: `Top coat — ${lab}`, a: val(d.a ?? res(a), sc, unit), b: val(d.b ?? res(b), sc, unit) });
+    } else if (d.path === 'topcoat.coating' || d.path === 'topcoat') { if (!seen.has('tc')) out.push({ label: 'Top coat', a: COATINGS[a.topcoat?.coating]?.name || 'none', b: COATINGS[b.topcoat?.coating]?.name || 'none' }); seen.add('tc'); }
+    else if (d.path === 'coating') out.push({ label: 'Coating', a: COATINGS[d.a]?.name || d.a, b: COATINGS[d.b]?.name || d.b });
     else if (d.path === 'substrate') out.push({ label: 'Part material', a: SUBSTRATES[d.a]?.name || d.a, b: SUBSTRATES[d.b]?.name || d.b });
     else if (d.path.startsWith('grid')) { if (!seen.has('grid')) out.push({ label: 'Resolution', a: `${a.grid?.ns}×${a.grid?.nphi}`, b: `${b.grid?.ns}×${b.grid?.nphi}` }); seen.add('grid'); }
     else out.push({ label: d.path.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/\./g, ' — '), a: val(d.a), b: val(d.b) });
@@ -935,11 +996,12 @@ function renderResultsPanel() {
   const def = (d) => `<div class="defect"><div class="t"><span class="badge ${d.severity}">${icon[d.severity]} ${sevLabel[d.severity]}</span>${esc(d.title)}</div><div class="d">${esc(d.detail)}</div>${d.fix ? `<div class="f">→ ${esc(d.fix)}</div>` : ''}</div>`;
   box.innerHTML = `
     <div class="metric-grid">
-      ${card('Dry film (mean)', fmt(m.dry.mean), 'µm', `range ${fmt(m.dry.p5)}–${fmt(m.dry.p95)} µm`)}
+      ${card(m.layers ? 'Top coat dry (mean)' : 'Dry film (mean)', fmt(m.dry.mean), 'µm', `range ${fmt(m.dry.p5)}–${fmt(m.dry.p95)} µm`)}
       ${card('Coverage', (m.coverage * 100).toFixed(m.coverage > 0.995 ? 0 : 1), '%', 'of the evaluated surface')}
       ${card('Uniformity', (m.dry.cov * 100).toFixed(0), '% CoV', m.dry.cov < 0.15 ? 'even' : m.dry.cov < 0.35 ? 'moderate' : 'uneven')}
       ${cureOn ? card('Cured', (m.cureMean * 100).toFixed(0), '%', m.cureMean > 0.9 ? 'fully cured' : 'under-cured') : card('Wet film (mean)', fmt(m.wet.mean), 'µm', 'non-curing coating')}
     </div>
+    ${m.layers ? `<table class="kv layers"><tr><td></td><td>Dry (mean)</td><td>CoV</td><td>Cure</td></tr>${m.layers.map((L) => `<tr><td>${L.role === 'base' ? 'Base coat' : 'Top coat'} <span class="muted">${esc(L.name.replace(/ \(.*\)/, ''))}</span></td><td>${fmt(L.dry.mean)} µm</td><td>${(L.dry.cov * 100).toFixed(0)}%</td><td>${L.cureOn ? (L.cureMean * 100).toFixed(0) + '%' : '—'}</td></tr>`).join('')}<tr><td><b>Total stack</b></td><td><b>${fmt(m.totalDryMean)} µm</b></td><td></td><td></td></tr></table>` : ''}
     ${refBarHTML(res)}
     <h4>Findings</h4>
     ${defects.length ? defects.slice(0, 4).map(def).join('') : '<div class="defect"><div class="t"><span class="badge ok">✓ OK</span>No problems found</div><div class="d">The film is continuous and reasonably even.</div></div>'}
@@ -949,7 +1011,7 @@ function renderResultsPanel() {
       <h4>Physical groups</h4>
       <table class="kv">
         <tr><td>Contact angle (mean, range)</td><td>${m.groups.contactAngleMean_deg.toFixed(0)}° (${m.groups.contactAngleMin_deg.toFixed(0)}–${m.groups.contactAngleMax_deg.toFixed(0)}°)</td></tr>
-        <tr><td>Surface tension / viscosity</td><td>${fmt(m.groups.surfaceTension_mNm)} mN/m · ${fmt(m.groups.viscosity_mPas)} mPa·s</td></tr>
+        <tr><td>Surface tension / viscosity</td><td>${fmt(m.groups.surfaceTension_mNm)} mN/m · ${fmt(m.groups.viscosity_mPas)} cP</td></tr>
         <tr><td>Capillary length</td><td>${fmt(m.groups.capillaryLength_mm)} mm</td></tr>
         ${m.groups.bond !== null ? `<tr><td>Bond number ρgR²/γ</td><td>${fmt(m.groups.bond)}</td></tr>` : ''}
         ${m.groups.jurinHeight_mm !== undefined ? `<tr><td>Capillary rise in the bore</td><td>${fmt(m.groups.jurinHeight_mm)} mm</td></tr>` : ''}
@@ -974,8 +1036,9 @@ function sweepParams() {
   sp.stages.forEach((st, i) => {
     for (const d of STAGE_SCHEMAS[st.type].fields) if (d.kind !== 'select' && !d.optional && fieldVisible(st, d)) out.push({ id: `stage:${i}:${d.key}`, label: `${st.label || STAGE_SCHEMAS[st.type].name} — ${d.label}`, unit: d.unit, get: (s) => withDefaults(s.stages[i], s.geometry)[d.key], set: (s, v) => { s.stages[i][d.key] = v; } });
   });
-  for (const c of coatingSliders()) {
-    out.push({ id: `coat:${c.id}`, label: `Coating — ${c.def.label}`, unit: c.def.unit, get: () => c.get(), set: (s, v) => { const saved = state.spec; state.spec = s; coatingSliders().find((x) => x.id === c.id).set(v); state.spec = saved; } });
+  for (const which of sp.topcoat ? ['base', 'top'] : ['base']) for (const c of coatingSliders(which)) {
+    const lab = sp.topcoat ? (which === 'top' ? 'Top coat' : 'Base coat') : 'Coating';
+    out.push({ id: `${which === 'top' ? 'top' : 'coat'}:${c.id}`, label: `${lab} — ${c.def.label}`, unit: c.def.unit, get: () => c.get(), set: (s, v) => { const saved = state.spec; state.spec = s; coatingSliders(which).find((x) => x.id === c.id).set(v); state.spec = saved; } });
   }
   for (const d of GEOMETRY_SCHEMAS[sp.geometry.type].fields) out.push({ id: `geo:${d.key}`, label: `Part — ${d.label}`, unit: d.unit, get: (s) => s.geometry[d.key], set: (s, v) => { s.geometry[d.key] = v; } });
   return out;

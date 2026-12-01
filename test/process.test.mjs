@@ -1,7 +1,7 @@
 import { test, assert, near, run } from './harness.mjs';
 import { simulate, makeContext, withDefaults, mlMinToUlS } from '../src/core/processes.js';
 import { brethertonFilm, dipFilmOuter, viscosity } from '../src/core/physics.js';
-import { COATINGS } from '../src/core/materials.js';
+import { COATINGS, SUBSTRATES, contactAngleOWRK, coatFilmSurface, resolveTopcoat } from '../src/core/materials.js';
 import { getPreset } from '../src/core/presets.js';
 import { frameLiquid, autoMagnifier, drawnBoreFraction } from '../src/core/drawn.js';
 import { fitParameter } from '../src/core/calibrate.js';
@@ -294,6 +294,38 @@ test('fill, dwell & withdraw: pump-set meniscus speed gives the Bretherton film 
   return `meniscus ${(U * 1e3).toFixed(2)} mm/s → film ${r.metrics.wet.mean.toFixed(1)} µm vs Bretherton ${(hB * 1e6).toFixed(1)} µm, coverage 100%`;
 });
 
+test('two-coat process: the basecoat is frozen as its own layer and the topcoat lays its own Bretherton film on it', () => {
+  // base: a thin non-volatile oil (50 cP); top: 300 cP; both laid by the same pumped withdraw
+  const Q = 10, base = { ...oil, mu0: 0.05 }, topOv = { ...oil, mu0: 0.3, d: 24, p: 6 };
+  const fillSt = (coat) => ({ type: 'fill', coat, fillFrom: 'start', primeS: 2, fillUlS: 20, dwellS: 5, withdrawUlS: Q, airTime: 0, tilt: 0 });
+  const mk = (stages, top = true) => ({
+    geometry: { type: 'catheter', length: 30, od: 3, id: 2 }, surface: 'inner', substrate: 'glass', coating: 'silicone_oil_350', coatingOverrides: base,
+    ...(top ? { topcoat: { coating: 'silicone_oil_350', coatingOverrides: topOv } } : {}),
+    grid: { ns: 60, nphi: 16 }, stages, metrics: { zone: [3, 27] },
+  });
+  const two = simulate(mk([fillSt('base'), { type: 'dwell', duration: 2, tilt: 0 }, fillSt('top')]));
+  const one = simulate(mk([fillSt('base'), { type: 'dwell', duration: 2, tilt: 0 }], false));
+  const A = Math.PI * 1e-6, U = (Q * 1e-9) / A, gam = (c) => (c.d + c.p) * 1e-3;
+  const cTop = { ...COATINGS.silicone_oil_350, ...topOv };
+  const hBase = brethertonFilm(1e-3, base.mu0, U, gam(COATINGS.silicone_oil_350)), hTop = brethertonFilm(1e-3, topOv.mu0, U, gam(cTop));
+  const [Lb, Lt] = two.metrics.layers;
+  assert(Lb.role === 'base' && Lt.role === 'top', 'two layers reported');
+  // the frozen basecoat is exactly what a base-only run leaves at that moment
+  assert(two.layers[0].dry.every((v, k) => Math.abs(v - Math.max(0, one.frames[one.frames.length - 1].m[k])) <= 1e-12 + 1e-6 * v), 'frozen basecoat = base-only run');
+  near(Lb.dry.mean, one.metrics.dry.mean, 1e-9, 'basecoat metrics');
+  near(Lb.dry.mean * 1e-6, hBase, 0.12, 'basecoat film (Bretherton, 50 cP)');
+  near(two.metrics.wet.mean * 1e-6, hTop, 0.12, 'topcoat film (Bretherton, 300 cP)');
+  near(two.metrics.totalDryMean, Lb.dry.mean + Lt.dry.mean, 1e-12, 'total stack');
+  // the topcoat wets the basecoat film, not the glass
+  const thTop = contactAngleOWRK(coatFilmSurface(COATINGS.silicone_oil_350), resolveTopcoat(mk([])));
+  near(two.theta[two.geometry.Nj * 30], Math.max(thTop, 0.0175), 1e-6, 'topcoat contact angle on the basecoat');
+  // frames say which coat is on the part; the topcoat mass balance starts at the switch
+  const firstTop = two.frames.findIndex((f) => f.layer === 1);
+  assert(firstTop > 0 && two.frames.slice(firstTop).every((f) => f.layer === 1) && two.frames.slice(0, firstTop).every((f) => f.layer === 0), 'frame layers');
+  near(two.metrics.massBalance.deposited_uL, one.metrics.massBalance.deposited_uL, 1e-9, 'topcoat pumped volume counted from the switch (not base + top)');
+  return `base ${Lb.dry.mean.toFixed(1)} µm vs Bretherton ${(hBase * 1e6).toFixed(1)} µm; top ${(two.metrics.wet.mean).toFixed(1)} µm vs ${(hTop * 1e6).toFixed(1)} µm; topcoat θ on the base ${(thTop * 180 / Math.PI).toFixed(0)}° (on glass ${(contactAngleOWRK(SUBSTRATES.glass, cTop) * 180 / Math.PI).toFixed(0)}°)`;
+});
+
 test('coating draining to a bevelled tip pools there; bevel jets above the capillary hold blow it out', () => {
   const mk = (jet) => ({
     geometry: { type: 'catheter', length: 20, od: 2.2, id: 1.4, tipBevelDeg: 45 }, surface: 'inner', substrate: 'glass', coating: 'silicone_oil_350', coatingOverrides: { ...oil, mu0: 0.05 },
@@ -311,7 +343,7 @@ test('coating draining to a bevelled tip pools there; bevel jets above the capil
 
 test('3D view draws the simulated liquid volume in every frame (SAICCS fill/withdraw/HACS, lumen dip)', () => {
   const out = [];
-  for (const id of ['saiccs_ha_heated', 'catheter_lumen_dip']) {
+  for (const id of ['saiccs_ha_heated', 'catheter_lumen_dip', 'saiccs_pud_ha']) {
     const spec = getPreset(id), res = simulate(spec), hp = (spec.precursorUm || 0.05) * 1e-6;
     let worst = 0, n = 0, kinds = new Set();
     // the view draws the menisci with the run's contact angle at the tip (near 0° for HA on

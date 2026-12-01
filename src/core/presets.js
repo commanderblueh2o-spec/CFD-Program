@@ -7,6 +7,23 @@ export const IOL_CARTRIDGE = {
 
 export const PRESETS = [
   {
+    id: 'saiccs_pud_ha',
+    name: 'SAICCS — two-coat: plasma → PUD basecoat fill/withdraw → HACS cure → HA topcoat fill/withdraw → HACS cure',
+    description: 'Stationary vertical cartridge, wide proximal end up. After plasma, the water-based polyurethane dispersion basecoat (~5 cP) is pumped in, dwells and is withdrawn through the tip, then HACS heated air dries and sets it. The HA topcoat (~500 cP) is then pumped in and withdrawn the same way onto the dried basecoat, and HACS heated air with the bevel blow-off cures it.',
+    geometry: { ...IOL_CARTRIDGE }, surface: 'inner', substrate: 'pp', coating: 'pud_basecoat',
+    topcoat: { coating: 'ha_thermal', coatingOverrides: { mu0: 0.5 } },
+    grid: { ns: 120, nphi: 32 }, heatUpSeconds: 25,
+    stages: [
+      { type: 'plasma', label: 'Plasma activation', duration: 20, power: 1, penetrationMm: 10, fromEnd: 'both', holdMinutes: 1, tilt: 0 },
+      { type: 'fill', label: 'Basecoat: fill, dwell & withdraw', coat: 'base', fillFrom: 'start', primeS: 5, fillMlMin: 1.2, dwellS: 30, withdrawMlMin: 1.2, airTime: 2, tilt: 0 },
+      { type: 'airflow', label: 'HACS: basecoat cure', duration: 240, airFlowScfh: 30, airTempC: 60, nozzleDiaMm: 2, captureFrac: 0.2, fromEnd: 'start', crossJetScfh: 5, crossJetDiaMm: 1.5, crossJetEnd: 'end', crossJetReachMm: 1.5, crossJetAngleDeg: 0, tilt: 0 },
+      { type: 'fill', label: 'Topcoat: fill, dwell & withdraw', coat: 'top', fillFrom: 'start', primeS: 5, fillMlMin: 1.2, dwellS: 30, withdrawMlMin: 1.2, airTime: 2, tilt: 0 },
+      { type: 'airflow', label: 'HACS: topcoat cure + bevel blow-off', duration: 600, airFlowScfh: 30, airTempC: 60, nozzleDiaMm: 2, captureFrac: 0.2, fromEnd: 'start', crossJetScfh: 5, crossJetDiaMm: 1.5, crossJetEnd: 'end', crossJetReachMm: 1.5, crossJetAngleDeg: 0, tilt: 0 },
+      { type: 'dwell', label: 'Cool down', duration: 60, tilt: 0 },
+    ],
+    metrics: { zone: [1, 34] },
+  },
+  {
     id: 'saiccs_ha_heated',
     name: 'SAICCS — HA: plasma → fill, dwell & withdraw → HACS heated air (30 SCFH @ 60 °C) + bevel blow-off',
     description: 'Stationary vertical cartridge, wide proximal end up. After plasma, the inserter nozzle pumps HA coating into the proximal end while the withdraw pump on the tip pulls it through; the withdraw pump stops, the cartridge fills and dwells ~30 s, then the coating is withdrawn through the tip. HACS heated air then dries and crosslinks the film while horizontal nozzles aligned with the bevel blow out the excess.',
