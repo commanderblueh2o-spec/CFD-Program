@@ -40,10 +40,11 @@ const units = await p.$$eval('#matForm .srow', (els) => els.filter((e) => /Visco
 // the second "Viscosity" slider is the top coat's
 const visc = await p.$$('#matForm .srow');
 let topRow = null, seen = 0; for (const r of visc) { if (/Viscosity/.test(await r.textContent()) && ++seen === 2) topRow = r; }
+const baseMu0 = await p.evaluate(() => JSON.parse(localStorage.getItem('coatsim.spec')).coatingOverrides?.mu0 ?? 0.005);
 await topRow.$eval('input[type=range]', (el) => { el.value = el.max; el.dispatchEvent(new Event('input')); el.dispatchEvent(new Event('change')); });
 const s5 = await p.evaluate(() => JSON.parse(localStorage.getItem('coatsim.spec')));
 const ok5 = coatSel === 'top' && subs.join('|') === 'Base coat|Top coat' && units.length === 2 && units.every(Boolean)
-  && s5.topcoat.coatingOverrides.mu0 > 0.5 && Math.abs((s5.coatingOverrides?.mu0 ?? 0.005) - 0.005) < 1e-9;
+  && s5.topcoat.coatingOverrides.mu0 > 0.5 && Math.abs((s5.coatingOverrides?.mu0 ?? 0.005) - baseMu0) < 1e-9;
 await p.click('text=Remove the top coat');
 const s6 = await p.evaluate(() => JSON.parse(localStorage.getItem('coatsim.spec')));
 await p.click('text=+ Add a top coat');

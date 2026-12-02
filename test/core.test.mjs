@@ -595,7 +595,7 @@ test('zone statistics of a thickness field: linear axial profile gives the exact
 });
 
 test('optimizer bookkeeping: levers map to the two-coat stages and back; settings are clamped to the machine limits', () => {
-  const p = getPreset('saiccs_pud_ha');
+  const p = getPreset('saiccs_pud_ha_baseline');
   const roles = twoCoatStageRoles(p);
   assert(p.stages[roles.baseFill].coat !== 'top' && p.stages[roles.topFill].coat === 'top', 'fill roles');
   assert(p.stages[roles.baseCure].type === 'airflow' && roles.baseCure < roles.topFill && roles.topCure > roles.topFill, 'cure roles');

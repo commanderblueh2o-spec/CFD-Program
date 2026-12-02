@@ -5,6 +5,7 @@ import { COATINGS, SUBSTRATES, contactAngleOWRK, coatFilmSurface, resolveTopcoat
 import { getPreset } from '../src/core/presets.js';
 import { frameLiquid, autoMagnifier, drawnBoreFraction } from '../src/core/drawn.js';
 import { fitParameter } from '../src/core/calibrate.js';
+import { scoreTwoCoat, readLevers, OPT_LEVERS } from '../src/core/optimize.js';
 
 const oil = { mu0: 0.1, evap0: 0, solids: 1, phiMax: 1, thick: 0, cure: { model: 'none' } };
 
@@ -418,6 +419,25 @@ test('calibration: fitting the dip speed to a measured film recovers the speed t
   const r2 = await fitParameter({ lo: 0.2, hi: 5, target: 50, evaluate: runAt });
   near(runAt(r2.x), 50, 0.01, 'film at the fitted speed');
   return `measured ${measured.toFixed(2)} µm → ${r.x.toFixed(3)} mm/s in ${r.runs} runs (h ∝ U^${r.slope.toFixed(2)}, LLD 0.67); 50 µm → ${r2.x.toFixed(3)} mm/s in ${r2.runs} runs`;
+});
+
+test('optimized two-coat preset meets the process constraints and is more uniform than the original settings at the same film build', () => {
+  const opt = getPreset('saiccs_pud_ha'), base = getPreset('saiccs_pud_ha_baseline');
+  // every setting inside the owner's machine limits and viscosity ranges
+  const L = readLevers(opt);
+  for (const [k, v] of Object.entries(L)) assert(v >= OPT_LEVERS[k].lo - 1e-9 && v <= OPT_LEVERS[k].hi + 1e-9, `${k} = ${v} outside ${OPT_LEVERS[k].lo}–${OPT_LEVERS[k].hi} ${OPT_LEVERS[k].unit}`);
+  assert(opt.stages.every((st) => !st.rpm), 'nothing rotates');
+  const So = scoreTwoCoat(simulate(opt)), Sb = scoreTwoCoat(simulate(base));
+  assert(So.baseCure >= 0.9 && So.topCure >= 0.9, `cure ${So.baseCure} / ${So.topCure}`);
+  assert(So.coverage >= 0.999, `coverage ${So.coverage}`);
+  assert(So.baseWetFrac <= 0.25, `base coat still wet when the top coat goes on (${So.baseWetFrac})`);
+  assert(So.poolMaxUl <= 0.3, `tip pool ${So.poolMaxUl} µL`);
+  assert(So.feasible, 'feasible');
+  assert(!Sb.feasible && Sb.topCure < 0.9, 'the original settings under-cure the top coat');
+  assert(Math.abs(So.stackMean / Sb.stackMean - 1) < 0.1, `film build kept: ${So.stackMean} vs ${Sb.stackMean} µm`);
+  assert(So.stackCov < Sb.stackCov - 0.03, `stack CoV ${So.stackCov} vs original ${Sb.stackCov}`);
+  assert(So.cycleS <= Sb.cycleS * 1.05, `cycle ${So.cycleS} s vs ${Sb.cycleS} s`);
+  return `stack ${So.stackMean.toFixed(2)} µm CoV ${(So.stackCov * 100).toFixed(1)}% (original ${Sb.stackMean.toFixed(2)} µm, ${(Sb.stackCov * 100).toFixed(1)}%), cure ${(So.baseCure * 100).toFixed(0)}/${(So.topCure * 100).toFixed(0)}% (original ${(Sb.baseCure * 100).toFixed(0)}/${(Sb.topCure * 100).toFixed(0)}%), cycle ${(So.cycleS / 60).toFixed(1)} vs ${(Sb.cycleS / 60).toFixed(1)} min`;
 });
 
 run();

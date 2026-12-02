@@ -3,20 +3,60 @@
 Owner priority (2026-11-30): the most uniform **cured** coating stack (PUD basecoat + HA topcoat) from the SAICCS two-coat process, by adjusting the coating viscosities, HACS cure temperature/time, heated air and tip jets (SCFH) and the fill/withdraw pumps.
 
 ## How to continue
+- Since v0.22.0 `saiccs_pud_ha` holds the optimized settings and `saiccs_pud_ha_baseline` the original ones; `--preset saiccs_pud_ha_baseline` evaluates against the original. The default cycle-time cap is 1.5 × the current preset's cycle (16.6 min → 25 min); tonight's searches used `--cycle-cap 1200`.
 - `node tools/optimize.mjs baseline | scan | search | verify | eval` (see the header of `tools/optimize.mjs`). Physics-free bookkeeping (levers, ranges, score, searches) is in `src/core/optimize.js`.
 - Every run is appended to `docs/optimization/runs.jsonl` (settings, all metrics, grid, constraint set). The best feasible point at the normal grid (ns = 120) is kept in `docs/optimization/best.json` (no thickness target) and `best-stack<µm>um.json` (with `--min-stack`); a search starts from it by default, so later nights continue instead of starting over. `key=value` arguments move the start point.
 - Objective: area-weighted CoV of the total dry stack (base + top) over the evaluation zone (s = 1–34 mm). Constraints (penalised; "feasible" = all met): both coats ≥ 90% cured at the end (base: at the moment the top coat goes on), coverage ≥ 99.9% for both coats, base coat solvent left ≤ 25% of its solids when the top coat goes on, no tip pool > 0.3 µL at either settle point, and an optional minimum mean stack (`--min-stack`). Soft cycle-time cap at 1.5 × the preset's cycle (1600 s). Also tracked: top-coat CoV, axial ratio of the stack (top third vs bottom third of the zone), tip deposit (largest row mean below the zone ÷ zone mean) and cycle time.
 - Ranges: pumps 0.1–10 mL/min, heated air 20–60 SCFH at 60–80 °C (owner's machine limits); base 1–20 cP, top 200–1000 cP; base cure 60–900 s, top cure 120–1800 s; tip jets 0–20 SCFH.
 
-## Best so far (2026-12-01)
-| Point | Stack mean | Stack CoV | Top CoV | Axial | Cure base/top | Cycle | Settings changed from the preset |
-|---|---|---|---|---|---|---|---|
-| Preset (baseline) | 2.28 µm | 23.7% (ns 200: 23.9%) | 33.3% | 1.63× | 86 / 68% ✗ | 17.8 min | — |
-| Best, no thickness target | 0.77 µm | 6.2% (ns 200: 7.2%) | 6.7% (ns 200: 12.4%) | 1.01× | 97 / 99% | 21.6 min | top withdraw 1.2 → 0.1 mL/min, base withdraw 1.2 → 0.48, top 500 → 224 cP, base cure 60 → 70 °C, top cure 60 → 79 °C, top air 30 → 38 SCFH |
-| Best with stack ≥ 1.5 µm | 1.64 µm | 13.7% (ns 200: 13.6%) | 16.7% | 1.06× | 97 / 99% | 18.7 min | top withdraw 1.2 → 0.3 mL/min, top 500 → 362 cP, base cure 60 → 80 °C, top cure 60 → 80 °C, top air 30 → 22 SCFH |
-| Best with stack ≥ 2.2 µm | 2.29 µm | 20.6% | 30.7% | 1.43× | 98 / 100% | 24.7 min | top withdraw 1.2 → 10 mL/min, top 500 → 263 cP, base 5 → 9.1 cP, base cure 80 °C, top cure 79 °C for 1030 s |
+## Applied to the preset (v0.22.0, 2026-12-02)
+`saiccs_pud_ha` now uses the best point found **at the original film build** (dry stack ≈ 2.2 µm, so no thickness decision was needed); the original settings are kept as `saiccs_pud_ha_baseline`. A test (`test/process.test.mjs`) checks that the preset meets every constraint and beats the baseline at the same build.
 
-None of these is applied to the preset yet: the uniformity gain comes mostly from a thinner coat, so the owner should say what dry thickness the HA top coat (or the stack) needs before one is chosen.
+| Setting | Original (`saiccs_pud_ha_baseline`) | Optimized (`saiccs_pud_ha`) |
+|---|---|---|
+| Base coat (PUD) viscosity | 5 cP | **10 cP** |
+| Top coat (HA) viscosity | 500 cP | **270 cP** |
+| Base coat fill / withdraw pump | 1.2 / 1.2 mL/min | 1.2 / **1.0** mL/min |
+| Top coat fill / withdraw pump | 1.2 / 1.2 mL/min | 1.2 / **7.0** mL/min |
+| HACS base coat cure | 30 SCFH at 60 °C, 240 s | **42 SCFH at 80 °C, 180 s** |
+| HACS top coat cure | 30 SCFH at 60 °C, 600 s | **27 SCFH at 80 °C**, 600 s |
+| Tip jets (both cures) | 5 SCFH | 5 SCFH |
+
+| Result | Original | Optimized | ns = 200 check |
+|---|---|---|---|
+| Dry stack mean | 2.28 µm | 2.23 µm | 2.23 µm |
+| **Stack CoV** | **23.7%** | **18.7%** | 18.8% (original 23.9%) |
+| Top coat CoV | 33.3% | 29.6% | 29.6% |
+| Axial ratio (bottom/top third) | 1.63× | 1.30× | 1.30× |
+| Tip deposit (÷ zone mean) | 9.7× | 9.4× | 11.6× |
+| Cure base / top | 86 / 68% ✗ | 97 / 99% | 97 / 99% |
+| Tip pool at the settle points | 0 | 0 | 0 |
+| Cycle time | 17.8 min | **16.6 min** | |
+
+Why it works: the HA top coat cannot be made thick *and* flat with a pump-set film; at ~1.4 µm dry it is in the drainage-limited regime either way. A fast withdraw (7 mL/min) of a thinner HA (270 cP) deposits more than drains before it sets, so the film it leaves is the gravity-drainage film (Jeffreys, h ≈ √(μx/ρgt)), which depends less on the meniscus speed Q/A(s) that made the original top coat 1.6× thicker through the taper. The 10 cP PUD withdrawn slightly slower thickens the base (0.72 → 0.96 µm, CoV 15 → 20%), which fills in the thinner top coat at the proximal end and keeps the stack at the original build. 80 °C on both cures fixes the under-cure and lets the base cure be 60 s shorter. Watch: during the fast top withdraw the HA briefly bridges the taper (a plug near s ≈ 24 mm) and up to ~0.8 µL gathers at the tip before the jets clear it; nothing is left at the end of either cure.
+
+Points not applied (they need a decision from the owner):
+| Point | Stack mean | Stack CoV | Top CoV | Axial | Cure base/top | Cycle | Settings (differences from the optimized preset) |
+|---|---|---|---|---|---|---|---|
+| Thinner stack, ≥ 1.5 µm (`best-stack1.5um.json`) | 1.50 µm | **9.5%** (ns 200: 8.5%) | 11.0% | 1.05× | 100 / 100% | 19.2 min | top withdraw 0.168 mL/min (slow: pump-set film below the drainage limit), top 445 cP, base 9.1 cP, base withdraw 0.66, base air 23.6 SCFH, top air 27.7 SCFH, top cure 565 s, base cure 235 s, top fill 1.32 |
+| Same build with base 19.8 cP (`best-stack2.2um.json`) | 2.24 µm | 16.5% | 29.7% | 1.27× | 94 / 100% | 19.1 min | base 19.8 cP, top 239 cP, top withdraw 5.5, base withdraw 0.55, base air 45.5 SCFH, base cure 150 s, top cure 760 s, top cure 78.5 °C |
+| Thinnest, no target (`best.json`, night 1) | 0.77 µm | 6.2% (ns 200: 7.2%) | 6.7% | 1.01× | 97 / 99% | 21.6 min | see night 1 |
+
+The PUD was described as "a little above water"; 10 cP was kept for the applied point (19.8 cP buys another 2 points of CoV but is far from water-thin). If a ~1.5 µm stack is acceptable, the slow top withdraw halves the CoV (18.7 → 9.5%) for 2.6 min more cycle: **the owner should say what dry thickness the HA top coat (or the stack) needs**.
+
+## 2026-12-02 — night 2: Nelder–Mead refinement at two film builds, applied to the preset (≈ 250 whole-process runs, 43 CPU-minutes ≈ 25 min on 2 workers)
+
+Cycle-time soft cap 1200 s (20 min) for all searches tonight; fixed 80 °C cures unless listed.
+1. Same build (stack ≥ 2.2 µm). First, from night 1's best: the 1030 s top cure was unnecessary — 600 s at 80 °C gives 99% cure and the same CoV (20.8%, cycle 24.7 → 16.5 min). Nelder–Mead on top/base withdraw, top/base viscosity, top/base air and top cure temperature (60 runs): **17.4%** at 2.35 µm (base 18.8 cP, top 339 cP, top withdraw 8.6, base withdraw 0.51, base air 40 SCFH). A second pass adding both cure times (40 runs): 16.5% at 2.24 µm, base 19.8 cP, cycle 19.1 min. Dropping the base back to 5 cP loses the film build (1.80 µm, CoV 21.6%), because the slow base withdraw then lays down too little PUD.
+2. Same build with the base viscosity held at 10 cP (30 runs): **18.7%** at 2.22 µm, cycle 16.6 min → rounded to dialable settings and verified (ns 120: 18.7%, ns 200: 18.8%) → **applied to the preset**.
+3. Stack ≥ 1.5 µm, Nelder–Mead on top/base withdraw, top/base viscosity, top/base air (60 runs): 13.7 → 10.1%; a second pass adding both cure times and the top fill pump (50 runs): **9.5%** at 1.50 µm (ns 200: 8.5% — converged within a point). The slow-withdraw optimum sits at 0.16–0.17 mL/min with a 400–450 cP HA; base withdraw 0.65–0.8 mL/min; top air 25–28 SCFH.
+
+Levers that mattered tonight: top withdraw rate and top viscosity (the regime: slow pump-set film vs fast drainage-set film), base viscosity × base withdraw (base film build), base heated air (40–45 SCFH sets the base film sooner near the inlet, which flattens the base). Fill pumps and tip jets (≥ 5 SCFH) still do not matter.
+
+### Next
+- Owner: required dry thickness of the HA top coat / the stack (decides between the applied ~2.2 µm point and the ~1.5 µm, 9.5% point).
+- Tip deposit (≈ 9–13× the zone mean in the last 2 mm, larger on the finer grid): try stronger tip jets during the first minute of each cure and a short cool-air purge before the cure.
+- The transient taper plug during the fast top withdraw: check that it is not a grid artefact (tip refinement ×2) and whether a 5 mL/min withdraw avoids it at the same CoV.
 
 ## 2026-12-01 — night 1: tool, baseline, sensitivity, first searches (208 whole-process runs, 40 CPU-minutes ≈ 20 min on 2 workers)
 
