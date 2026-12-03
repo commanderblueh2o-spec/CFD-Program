@@ -421,7 +421,7 @@ test('calibration: fitting the dip speed to a measured film recovers the speed t
   return `measured ${measured.toFixed(2)} µm → ${r.x.toFixed(3)} mm/s in ${r.runs} runs (h ∝ U^${r.slope.toFixed(2)}, LLD 0.67); 50 µm → ${r2.x.toFixed(3)} mm/s in ${r2.runs} runs`;
 });
 
-test('optimized two-coat preset meets the process constraints and is more uniform than the original settings at the same film build', () => {
+test('optimized two-coat preset meets the process constraints, is more uniform than the original settings at the same film build and leaves a small tip deposit', () => {
   const opt = getPreset('saiccs_pud_ha'), base = getPreset('saiccs_pud_ha_baseline');
   // every setting inside the owner's machine limits and viscosity ranges
   const L = readLevers(opt);
@@ -437,7 +437,10 @@ test('optimized two-coat preset meets the process constraints and is more unifor
   assert(Math.abs(So.stackMean / Sb.stackMean - 1) < 0.1, `film build kept: ${So.stackMean} vs ${Sb.stackMean} µm`);
   assert(So.stackCov < Sb.stackCov - 0.03, `stack CoV ${So.stackCov} vs original ${Sb.stackCov}`);
   assert(So.cycleS <= Sb.cycleS * 1.05, `cycle ${So.cycleS} s vs ${Sb.cycleS} s`);
-  return `stack ${So.stackMean.toFixed(2)} µm CoV ${(So.stackCov * 100).toFixed(1)}% (original ${Sb.stackMean.toFixed(2)} µm, ${(Sb.stackCov * 100).toFixed(1)}%), cure ${(So.baseCure * 100).toFixed(0)}/${(So.topCure * 100).toFixed(0)}% (original ${(Sb.baseCure * 100).toFixed(0)}/${(Sb.topCure * 100).toFixed(0)}%), cycle ${(So.cycleS / 60).toFixed(1)} vs ${(Sb.cycleS / 60).toFixed(1)} min`;
+  // tip jets at 15 SCFH (2026-12-03) blow the excess off the tip: the deposit just below the
+  // evaluation zone stays within ~4× the zone mean (5 SCFH left ~9×; the original ~10×)
+  assert(So.tipDepositRatio < 4.5 && So.tipDepositRatio < Sb.tipDepositRatio / 2, `tip deposit ${So.tipDepositRatio}× vs original ${Sb.tipDepositRatio}×`);
+  return `tip deposit ${So.tipDepositRatio.toFixed(1)}× (original ${Sb.tipDepositRatio.toFixed(1)}×), stack ${So.stackMean.toFixed(2)} µm CoV ${(So.stackCov * 100).toFixed(1)}% (original ${Sb.stackMean.toFixed(2)} µm, ${(Sb.stackCov * 100).toFixed(1)}%), cure ${(So.baseCure * 100).toFixed(0)}/${(So.topCure * 100).toFixed(0)}% (original ${(Sb.baseCure * 100).toFixed(0)}/${(Sb.topCure * 100).toFixed(0)}%), cycle ${(So.cycleS / 60).toFixed(1)} vs ${(Sb.cycleS / 60).toFixed(1)} min`;
 });
 
 run();

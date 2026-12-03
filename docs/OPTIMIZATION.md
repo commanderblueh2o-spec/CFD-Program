@@ -20,7 +20,7 @@ Owner priority (2026-11-30): the most uniform **cured** coating stack (PUD basec
 | Top coat fill / withdraw pump | 1.2 / 1.2 mL/min | 1.2 / **7.0** mL/min |
 | HACS base coat cure | 30 SCFH at 60 °C, 240 s | **42 SCFH at 80 °C, 180 s** |
 | HACS top coat cure | 30 SCFH at 60 °C, 600 s | **27 SCFH at 80 °C**, 600 s |
-| Tip jets (both cures) | 5 SCFH | 5 SCFH |
+| Tip jets (both cures) | 5 SCFH | 5 SCFH → **15 SCFH** (v0.22.1, night 3) |
 
 | Result | Original | Optimized | ns = 200 check |
 |---|---|---|---|
@@ -28,7 +28,7 @@ Owner priority (2026-11-30): the most uniform **cured** coating stack (PUD basec
 | **Stack CoV** | **23.7%** | **18.7%** | 18.8% (original 23.9%) |
 | Top coat CoV | 33.3% | 29.6% | 29.6% |
 | Axial ratio (bottom/top third) | 1.63× | 1.30× | 1.30× |
-| Tip deposit (÷ zone mean) | 9.7× | 9.4× | 11.6× |
+| Tip deposit (÷ zone mean) | 9.7× | 9.4× → **3.1×** with 15 SCFH jets | 11.6× → **3.7×** |
 | Cure base / top | 86 / 68% ✗ | 97 / 99% | 97 / 99% |
 | Tip pool at the settle points | 0 | 0 | 0 |
 | Cycle time | 17.8 min | **16.6 min** | |
@@ -43,6 +43,36 @@ Points not applied (they need a decision from the owner):
 | Thinnest, no target (`best.json`, night 1) | 0.77 µm | 6.2% (ns 200: 7.2%) | 6.7% | 1.01× | 97 / 99% | 21.6 min | see night 1 |
 
 The PUD was described as "a little above water"; 10 cP was kept for the applied point (19.8 cP buys another 2 points of CoV but is far from water-thin). If a ~1.5 µm stack is acceptable, the slow top withdraw halves the CoV (18.7 → 9.5%) for 2.6 min more cycle: **the owner should say what dry thickness the HA top coat (or the stack) needs**.
+
+## 2026-12-03 — night 3: tip deposit and the taper "plug" (16 whole-process runs, ≈ 4 CPU-minutes)
+
+Study of the applied preset (v0.22.0) at the tip: dry film by distance from the tip edge (base / top, µm) and tip deposit = largest row mean below the zone ÷ zone mean. Zone mean stack 2.23 µm.
+
+| Tip jets base / top (SCFH) | 0–0.3 mm | 0.3–1 mm | 1–2 mm | 2–3 mm | Tip deposit | Stack CoV | Top CoV |
+|---|---|---|---|---|---|---|---|
+| 5 / 5 (v0.22.0) | 10.3 / 10.8 | 6.2 / 8.4 | 0.96 / 2.19 | 0.71 / 1.76 | 9.4× | 18.7% | 29.6% |
+| 5 / 10 | 10.3 / 6.5 | 6.2 / 4.0 | 0.96 / 2.14 | 0.71 / 1.75 | 7.5× | 18.8% | 29.7% |
+| 5 / 20 | 10.3 / 0.75 | 6.2 / 3.7 | 0.96 / 2.19 | 0.71 / 2.10 | 5.7× | 19.5% | 30.9% |
+| 10 / 10 | — | — | — | — | 4.7× | 19.0% | 29.7% |
+| 15 / 12 | 2.6 / 4.8 | 1.35 / 2.9 | 0.94 / 2.10 | 0.64 / 1.71 | 3.3× | 18.8% | 29.5% |
+| **15 / 15 (applied)** | 2.6 / 4.4 | 1.35 / 2.9 | 0.94 / 2.18 | 0.64 / 1.77 | **3.1×** | **18.7%** | 29.5% |
+| 20 / 15 | 1.9 / 4.3 | 1.0 / 2.9 | 0.83 / 2.18 | 0.61 / 1.77 | 2.8× | 18.8% | 29.5% |
+| 20 / 20 | 1.9 / 0.75 | 1.0 / 3.6 | 0.83 / 2.20 | 0.61 / 2.10 | 2.2× | 19.3% | 30.8% |
+
+Checks of the applied 15 / 15 SCFH point: ns = 200: tip deposit 11.6× → 3.7×, stack CoV 18.8 → 19.0%; tip rows refined ×2 (`grid.tipRefine: 2`): 12.9× → 3.8×, stack CoV 18.7 → 19.1%; so the gain is not a grid artefact. Cure 97 / 99%, coverage 100%, no tip pool, cycle 16.6 min, all unchanged; the run is also faster (11 s vs 15 s: the thick tip film made the time steps small). On the ~1.5 µm candidate (`best-stack1.5um.json`) the same jets give tip 10.2× → 3.1×, stack CoV 9.5 → 9.2% (stack 1.499 µm, a hair under that search's 1.5 µm floor).
+
+Findings:
+- The deposit is in **both** coats and only in the last ~1 mm (the bevel edge): at 5 SCFH the base coat leaves 10 µm and the top coat 11 µm there, vs 0.6 / 1.7 µm in the zone. The base-coat jets matter as much as the top-coat jets, because the top coat lays its own film over the base coat's edge bead.
+- Up to 15 SCFH the stronger jets only strip the edge bead. At 20 SCFH on the top cure the jet starts to push HA back up the bore (2–3 mm from the edge 1.76 → 2.10 µm, and 0.3–1 mm thickens while 0–0.3 mm is bare-thin at 0.75 µm), so the top CoV rises to ~31%. 15 SCFH on both cures is the sweet spot; at 15 SCFH through 1.5 mm nozzles the jet speed is ~67 m/s (5 SCFH: ~22 m/s).
+- Bevel face: the last 0.3 mm still carries 7 µm of stack (3× the zone), so the jets do not strip the bevel face bare.
+- **Taper "plug" during the fast top withdraw (night 2 item) — resolved, not an artefact:** it is the end of the withdrawn column itself. The bore stays full until the withdraw pump has pulled the column's top meniscus down (t = 330 s); the column then leaves through the tip in 2.5 s (318 → 25 µL, rear meniscus 3 → 25 mm), is reported as a "plug" because both ends are menisci, and the last ~0.8 µL gathers at the tip, which the jets clear within 17 s of the cure starting. Same position and volume at ns = 200 and with tip refinement ×2 (24.6–35.3 mm, 24.9 µL; 24.7–36.0 mm, 24.8 µL). At 5 mL/min it is the same, just later and smaller at the last frame (30–36 mm, 10.7 µL), with CoV 18.8% (no gain over 7 mL/min).
+
+Applied to `saiccs_pud_ha` (v0.22.1): tip jets 5 → 15 SCFH on both HACS cures. Stack CoV unchanged (18.7%), tip deposit 9.4× → 3.1×. The test now also requires the tip deposit < 4.5× and less than half the original's. **Owner: what flow can the SAICCS tip-jet nozzles deliver?** 15 SCFH per jet was assumed to be available (the heated air runs 20–60 SCFH); if the limit is lower, 10 SCFH still halves the deposit (4.7×).
+
+### Next
+- Owner: required dry thickness of the HA top coat / the stack (the ~1.5 µm point halves the CoV), and the tip-jet flow limit.
+- Optimizer: jets are now 15 SCFH in the preset but 5 SCFH in `best*.json`; pass `baseJetScfh=15 topJetScfh=15` (or re-verify) when continuing from those points. Consider the tip deposit as a tracked constraint (≤ 4×) in searches.
+- Remaining uniformity at the same build is the top coat's axial profile (top CoV ~30%); a short top-cure delay or lower heated air for the first minute could let the upper HA film level before it sets — needs a staged-air option in the airflow stage.
 
 ## 2026-12-02 — night 2: Nelder–Mead refinement at two film builds, applied to the preset (≈ 250 whole-process runs, 43 CPU-minutes ≈ 25 min on 2 workers)
 
