@@ -435,7 +435,10 @@ test('optimized two-coat preset meets the process constraints, is more uniform t
   assert(So.feasible, 'feasible');
   assert(!Sb.feasible && Sb.topCure < 0.9, 'the original settings under-cure the top coat');
   assert(Math.abs(So.stackMean / Sb.stackMean - 1) < 0.1, `film build kept: ${So.stackMean} vs ${Sb.stackMean} µm`);
-  assert(So.stackCov < Sb.stackCov - 0.03, `stack CoV ${So.stackCov} vs original ${Sb.stackCov}`);
+  assert(So.stackCov < Sb.stackCov - 0.05, `stack CoV ${So.stackCov} vs original ${Sb.stackCov}`);
+  // slow top withdraw (2026-12-04): the HA film is pump-set, not drainage-set, so it no longer
+  // thickens toward the tip (original 1.6×, fast-withdraw optimum 1.3×)
+  assert(So.stackAxialRatio < 1.2, `axial ratio ${So.stackAxialRatio}`);
   assert(So.cycleS <= Sb.cycleS * 1.05, `cycle ${So.cycleS} s vs ${Sb.cycleS} s`);
   // tip jets at 15 SCFH (2026-12-03) blow the excess off the tip: the deposit just below the
   // evaluation zone stays within ~4× the zone mean (5 SCFH left ~9×; the original ~10×)

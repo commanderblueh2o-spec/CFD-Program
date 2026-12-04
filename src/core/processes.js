@@ -727,7 +727,14 @@ STAGES.fill = {
       F.plug = new Plug(ctx, F.top, F.fromStart ? 1 : -1, F.V);
       F.plug.flowQ = mlMinToUlS(st.withdrawMlMin) * 1e-9;
       F.plug.maxSpeed = 0;
-      for (let k = 0; k < geo.N; k++) if (fs.mask[k] === 1) fs.mask[k] = 0;
+      // The held cells are already inside the plug (its volume F.V is the whole filled bore), so
+      // they stay masked. Unmasking them made the first plug step count their placeholder film
+      // (2% of the radius) as film joining the plug: ~2–3% extra liquid that left through the tip
+      // at once (drawn-volume check: one frame 3% short; `dripped` over-counted).
+      for (let i = 0; i < geo.Ni; i++) {
+        const inPlug = F.fromStart ? geo.s[i] >= F.top : geo.s[i] <= F.top;
+        if (!inPlug) for (let j = 0; j < geo.Nj; j++) { const k = i * geo.Nj + j; if (fs.mask[k] === 1) fs.mask[k] = 0; }
+      }
     }
     const plug = F.plug;
     if (!plug.done) {
