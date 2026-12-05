@@ -86,14 +86,61 @@ export function readLevers(spec, levers = Object.keys(OPT_LEVERS)) {
 }
 
 // A deep copy of the spec with the settings applied (each clamped to its range and rounded).
-export function applyLevers(spec, settings) {
+// opts.noClamp: lever ids not clamped to their search range (a coating lot's viscosity may fall
+// outside the range the search is allowed to choose from; machine settings are always clamped).
+export function applyLevers(spec, settings, opts = {}) {
   const s = JSON.parse(JSON.stringify(spec));
+  const free = new Set(opts.noClamp || []);
   for (const [id, v] of Object.entries(settings)) {
     const L = OPT_LEVERS[id];
     if (!L) throw new Error(`Unknown setting "${id}"`);
-    L.set(s, roundLever(id, Math.min(L.hi, Math.max(L.lo, v))));
+    L.set(s, roundLever(id, free.has(id) ? v : Math.min(L.hi, Math.max(L.lo, v))));
   }
   return s;
+}
+
+// ---------- robustness: how the optimized point holds up to process tolerances
+// Default tolerances: peristaltic pumps ±10% (tubing wear, occlusion), coating lot viscosity ±10%
+// and ±20% (HA viscosity varies with molecular-weight lot and solids), heated air and tip jets
+// ±10% / ±20% (rotameter reading), air temperature −3 °C (heater regulation; the optimum sits at
+// the 80 °C limit, so only the low side is reachable). rel = relative steps, abs = absolute steps.
+export const ROBUST_TOLERANCES = {
+  baseFill: { rel: [-0.1, 0.1] }, baseWithdraw: { rel: [-0.1, 0.1] },
+  topFill: { rel: [-0.1, 0.1] }, topWithdraw: { rel: [-0.1, 0.1] },
+  baseMuCp: { rel: [-0.2, -0.1, 0.1, 0.2], material: true }, topMuCp: { rel: [-0.2, -0.1, 0.1, 0.2], material: true },
+  baseAirScfh: { rel: [-0.1, 0.1] }, topAirScfh: { rel: [-0.1, 0.1] },
+  baseJetScfh: { rel: [-0.2, 0.2] }, topJetScfh: { rel: [-0.2, 0.2] },
+  baseCureC: { abs: [-3] }, topCureC: { abs: [-3] },
+};
+
+// The perturbed settings to run around `settings`: one lever at a time for every step in `tol`
+// (skipping steps that the machine limits would clamp back to the start value), then "corners"
+// where the tolerances that thicken (or thin) the top coat stack up: top withdraw and HA viscosity
+// both +10% / +20% or both −10% / −20%, and the same on the base coat. Returns
+// [{ tag, lever, step, settings }] and the lever ids that must not be clamped (materials).
+export function robustPerturbations(settings, tol = ROBUST_TOLERANCES) {
+  const out = [];
+  const noClamp = Object.keys(tol).filter((k) => tol[k].material);
+  const clampTo = (id, v) => (tol[id]?.material ? v : Math.min(OPT_LEVERS[id].hi, Math.max(OPT_LEVERS[id].lo, v)));
+  for (const [id, t] of Object.entries(tol)) {
+    if (settings[id] === undefined) continue;
+    const steps = [...(t.rel || []).map((r) => ({ r })), ...(t.abs || []).map((a) => ({ a }))];
+    for (const st of steps) {
+      const raw = st.r !== undefined ? settings[id] * (1 + st.r) : settings[id] + st.a;
+      const v = roundLever(id, clampTo(id, raw));
+      if (Math.abs(v - roundLever(id, settings[id])) < 1e-9) continue;
+      const label = st.r !== undefined ? `${st.r > 0 ? '+' : ''}${Math.round(st.r * 100)}%` : `${st.a > 0 ? '+' : ''}${st.a}`;
+      out.push({ tag: `${id} ${label}`, lever: id, step: label, settings: { ...settings, [id]: v } });
+    }
+  }
+  for (const [coat, w, mu] of [['top', 'topWithdraw', 'topMuCp'], ['base', 'baseWithdraw', 'baseMuCp']]) {
+    if (settings[w] === undefined || settings[mu] === undefined) continue;
+    for (const [rw, rm] of [[0.1, 0.1], [0.1, 0.2], [-0.1, -0.1], [-0.1, -0.2]]) {
+      const label = `${coat} withdraw ${rw > 0 ? '+' : ''}${rw * 100}% & viscosity ${rm > 0 ? '+' : ''}${rm * 100}%`;
+      out.push({ tag: `corner ${label}`, lever: 'corner', step: label, settings: { ...settings, [w]: roundLever(w, clampTo(w, settings[w] * (1 + rw))), [mu]: roundLever(mu, settings[mu] * (1 + rm)) } });
+    }
+  }
+  return { list: out, noClamp };
 }
 
 // ---------- objective and constraints of a two-coat run

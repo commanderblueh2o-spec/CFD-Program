@@ -7,6 +7,8 @@
 //   node tools/optimize.mjs search --levers a,b,c [--runs 30] [--method compass|nm] [--step 0.25]
 //   node tools/optimize.mjs verify [--ns 200]              re-run the best point (and the start) on another grid
 //   node tools/optimize.mjs eval key=value …               one run at given settings
+//   node tools/optimize.mjs robust [--from preset|best]    tolerance study around the start point (pumps ±10%,
+//                                                          viscosity lot ±10/20%, air ±10%, −3 °C, jets ±20%, corners)
 // key=value on the other commands moves the start point (e.g. topWithdraw=0.15).
 // Common options: --preset saiccs_pud_ha, --from best|preset (start point; default best if
 // docs/optimization/best.json exists), --ns <rows>, --jobs <workers> (default: CPU count, ≤ 4),
@@ -20,7 +22,7 @@ import { cpus } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { getPreset } from '../src/core/presets.js';
 import { simulate } from '../src/core/processes.js';
-import { OPT_LEVERS, applyLevers, readLevers, scoreTwoCoat, leverToUnit, leverFromUnit, roundLever, compassSearch, nelderMeadBox } from '../src/core/optimize.js';
+import { OPT_LEVERS, applyLevers, readLevers, scoreTwoCoat, leverToUnit, leverFromUnit, roundLever, compassSearch, nelderMeadBox, robustPerturbations } from '../src/core/optimize.js';
 
 if (!isMainThread) {
   parentPort.on('message', ({ id, spec, cycleCapS, constraints }) => {
@@ -69,10 +71,10 @@ async function main() {
   let cycleCapS = opt['cycle-cap'] ? +opt['cycle-cap'] : null;
   const fmtSet = (s) => Object.entries(s).map(([k, v]) => `${k}=${+(+v).toPrecision(3)}`).join(' ');
   let runCount = 0;
-  const evaluate = async (settings, tag) => {
+  const evaluate = async (settings, tag, eo = {}) => {
     const full = { ...start, ...settings };
     const rounded = Object.fromEntries(Object.entries(full).map(([k, v]) => [k, roundLever(k, v)]));
-    const spec = applyLevers(preset, rounded);
+    const spec = applyLevers(preset, rounded, { noClamp: eo.noClamp });
     if (ns !== preset.grid.ns) spec.grid = { ...spec.grid, ns };
     const res = await runSpec(spec, cycleCapS);
     runCount++;
@@ -80,7 +82,7 @@ async function main() {
     appendFileSync(logPath, JSON.stringify(rec) + '\n');
     const S = res.score;
     console.log(res.error ? `  [${tag}] FAILED ${res.error}` : `  [${tag}] score ${S.score.toFixed(4)}  stack ${S.stackMean.toFixed(2)} µm CoV ${(S.stackCov * 100).toFixed(1)}%  top CoV ${(S.topCov * 100).toFixed(1)}%  axial ${S.stackAxialRatio.toFixed(2)}×  tip ${S.tipDepositRatio.toFixed(1)}×  cure ${(S.baseCure * 100).toFixed(0)}/${(S.topCure * 100).toFixed(0)}%  cov ${(S.coverage * 100).toFixed(1)}%  baseWet ${(S.baseWetFrac * 100).toFixed(0)}%  pool ${S.poolMaxUl.toFixed(2)} µL  cycle ${(S.cycleS / 60).toFixed(1)} min  ${S.feasible ? 'OK' : 'infeasible'}  (${res.wall.toFixed(0)} s)  ${fmtSet(settings)}`);
-    if (!res.error && normalGrid && S.feasible && (!bestNow || S.score < bestNow.score.score)) {
+    if (!res.error && normalGrid && !eo.noBest && S.feasible && (!bestNow || S.score < bestNow.score.score)) {
       bestNow = { preset: presetId, night, ns, settings: rounded, score: S };
       writeFileSync(bestPath, JSON.stringify(bestNow, null, 2) + '\n');
       console.log(`    ↳ new best feasible point (score ${S.score.toFixed(4)})`);
@@ -129,6 +131,22 @@ async function main() {
     console.log(`\n${method} search: ${r.runs} runs, best score ${r.f.toFixed(4)} at ${fmtSet(Object.fromEntries(levers.map((l, i) => [l, roundLever(l, leverFromUnit(l, r.u[i]))])))}`);
   } else if (cmd === 'verify') {
     await Promise.all([evaluate({ ...presetSettings }, 'verify preset'), evaluate({}, 'verify start')]);
+  } else if (cmd === 'robust') {
+    // tolerance study: what the process delivers when the pumps, the coating lot, the air and the
+    // heater are off their set points by realistic amounts (never written to best*.json)
+    const { list, noClamp } = robustPerturbations(start);
+    const startS = await evaluate({}, 'robust start', { noBest: true });
+    const out = await Promise.all(list.map((p) => evaluate(p.settings, `robust ${p.tag}`, { noClamp, noBest: true }).then((S) => ({ ...p, S }))));
+    const pct = (x) => `${(x * 100).toFixed(1)}%`;
+    console.log(`\nTolerance study around ${fmtSet(start)} (ns = ${ns}):`);
+    console.log('| Perturbation | Stack mean | Δ build | Stack CoV | Δ CoV | Top CoV | Axial | Tip | Cure base/top | Feasible |');
+    console.log('|---|---|---|---|---|---|---|---|---|---|');
+    const row = (tag, S) => console.log(`| ${tag} | ${S.stackMean.toFixed(2)} µm | ${tag === 'start' ? '—' : `${((S.stackMean / startS.stackMean - 1) * 100).toFixed(1)}%`} | ${pct(S.stackCov)} | ${tag === 'start' ? '—' : ((S.stackCov - startS.stackCov) * 100).toFixed(1)} | ${pct(S.topCov)} | ${S.stackAxialRatio.toFixed(2)}× | ${S.tipDepositRatio.toFixed(1)}× | ${(S.baseCure * 100).toFixed(0)}/${(S.topCure * 100).toFixed(0)}% | ${S.feasible ? 'yes' : `no (${Object.entries(S.violations).filter(([, v]) => v > 0).map(([k]) => k).join(', ')})`} |`);
+    row('start', startS);
+    for (const p of out) if (p.S) row(p.tag, p.S);
+    const ok = out.filter((p) => p.S);
+    const covs = ok.map((p) => p.S.stackCov), builds = ok.map((p) => p.S.stackMean);
+    console.log(`\nWorst stack CoV ${pct(Math.max(...covs))} (start ${pct(startS.stackCov)}); build ${Math.min(...builds).toFixed(2)}–${Math.max(...builds).toFixed(2)} µm; infeasible: ${ok.filter((p) => !p.S.feasible).map((p) => p.tag).join('; ') || 'none'}`);
   } else throw new Error(`Unknown command ${cmd}`);
 
   console.log(`\n${runCount} runs in ${((Date.now() - t0) / 60000).toFixed(1)} min; best feasible so far: ${bestNow ? `score ${bestNow.score.score.toFixed(4)} (stack CoV ${(bestNow.score.stackCov * 100).toFixed(1)}%) ${fmtSet(bestNow.settings)}` : 'none'}`);

@@ -5,7 +5,7 @@ import { COATINGS, SUBSTRATES, contactAngleOWRK, coatFilmSurface, resolveTopcoat
 import { getPreset } from '../src/core/presets.js';
 import { frameLiquid, autoMagnifier, drawnBoreFraction } from '../src/core/drawn.js';
 import { fitParameter } from '../src/core/calibrate.js';
-import { scoreTwoCoat, readLevers, OPT_LEVERS } from '../src/core/optimize.js';
+import { scoreTwoCoat, readLevers, OPT_LEVERS, applyLevers, robustPerturbations } from '../src/core/optimize.js';
 
 const oil = { mu0: 0.1, evap0: 0, solids: 1, phiMax: 1, thick: 0, cure: { model: 'none' } };
 
@@ -444,6 +444,20 @@ test('optimized two-coat preset meets the process constraints, is more uniform t
   // evaluation zone stays within ~4× the zone mean (5 SCFH left ~9×; the original ~10×)
   assert(So.tipDepositRatio < 4.5 && So.tipDepositRatio < Sb.tipDepositRatio / 2, `tip deposit ${So.tipDepositRatio}× vs original ${Sb.tipDepositRatio}×`);
   return `tip deposit ${So.tipDepositRatio.toFixed(1)}× (original ${Sb.tipDepositRatio.toFixed(1)}×), stack ${So.stackMean.toFixed(2)} µm CoV ${(So.stackCov * 100).toFixed(1)}% (original ${Sb.stackMean.toFixed(2)} µm, ${(Sb.stackCov * 100).toFixed(1)}%), cure ${(So.baseCure * 100).toFixed(0)}/${(So.topCure * 100).toFixed(0)}% (original ${(Sb.baseCure * 100).toFixed(0)}/${(Sb.topCure * 100).toFixed(0)}%), cycle ${(So.cycleS / 60).toFixed(1)} vs ${(Sb.cycleS / 60).toFixed(1)} min`;
+});
+
+test('optimized two-coat preset stays feasible at the worst tolerance corner (top withdraw pump +10% with an HA lot +20% more viscous)', () => {
+  // the 2026-12-05 tolerance study: the stack CoV is most sensitive to the top coat's film build,
+  // and the worst case is the faster pump with the thicker HA (both thicken the drainage-prone film)
+  const opt = getPreset('saiccs_pud_ha');
+  const { list, noClamp } = robustPerturbations(readLevers(opt));
+  const worst = list.find((p) => p.tag === 'corner top withdraw +10% & viscosity +20%');
+  const S = scoreTwoCoat(simulate(applyLevers(opt, worst.settings, { noClamp })));
+  assert(S.feasible, `infeasible: ${JSON.stringify(S.violations)}`);
+  assert(S.stackCov < 0.21, `stack CoV ${S.stackCov} (study: 19.1%)`);
+  assert(S.stackMean > 2.3 && S.stackMean < 2.6, `film build ${S.stackMean} µm (study: 2.43 µm, +9%)`);
+  assert(S.stackAxialRatio < 1.35 && S.tipDepositRatio < 4.5, `axial ${S.stackAxialRatio}×, tip ${S.tipDepositRatio}×`);
+  return `stack ${S.stackMean.toFixed(2)} µm CoV ${(S.stackCov * 100).toFixed(1)}%, axial ${S.stackAxialRatio.toFixed(2)}×, cure ${(S.baseCure * 100).toFixed(0)}/${(S.topCure * 100).toFixed(0)}%`;
 });
 
 run();

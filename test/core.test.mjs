@@ -7,7 +7,7 @@ import { FilmSolver } from '../src/core/film.js';
 import { coatingMesh, meshVolume, heldBody } from '../src/core/drawn.js';
 import { diffSpecs, resampleField, diffStats } from '../src/core/compare.js';
 import { fitParameter } from '../src/core/calibrate.js';
-import { OPT_LEVERS, applyLevers, readLevers, leverToUnit, leverFromUnit, scoreTwoCoat, compassSearch, nelderMeadBox, twoCoatStageRoles } from '../src/core/optimize.js';
+import { OPT_LEVERS, applyLevers, readLevers, leverToUnit, leverFromUnit, scoreTwoCoat, compassSearch, nelderMeadBox, twoCoatStageRoles, robustPerturbations } from '../src/core/optimize.js';
 import { fieldZoneStats } from '../src/core/metrics.js';
 import { COATINGS, SUBSTRATES, contactAngleOWRK } from '../src/core/materials.js';
 import { viscosity, levelingRate, jeffreysDrainage, dipFilmOuter, brethertonFilm, capillaryLength, dipSpeedAt, dipWithdrawTable, dipPositionAt } from '../src/core/physics.js';
@@ -640,6 +640,26 @@ test('optimizer score: stack CoV plus penalties for under-cure, coverage, a wet 
   const slow = scoreTwoCoat(mk(), { cycleCapS: 480 });
   assert(slow.feasible && Math.abs(slow.score - (0.15 + 0.05 * 2)) < 1e-12, 'cycle-time soft cap');
   return 'penalties as weighted';
+});
+
+test('optimizer tolerance study: perturbations around a point respect the machine limits, not the coating-lot viscosity', () => {
+  const p = getPreset('saiccs_pud_ha');
+  const st = { ...readLevers(p), baseMuCp: 19, topCureC: 80, baseAirScfh: 20 };
+  const { list, noClamp } = robustPerturbations(st);
+  const tags = list.map((q) => q.tag);
+  assert(new Set(tags).size === tags.length, 'unique tags');
+  assert(tags.includes('topWithdraw -10%') && tags.includes('topWithdraw +10%'), 'pump ±10%');
+  assert(!tags.includes('baseAirScfh -10%'), 'heated air already at the 20 SCFH limit: no step below it');
+  assert(tags.includes('topCureC -3') && !tags.some((t) => t.startsWith('topCureC +')), 'temperature only below the 80 °C limit');
+  const up = list.find((q) => q.tag === 'baseMuCp +20%');
+  near(up.settings.baseMuCp, 22.8, 1e-9, 'a lot may be more viscous than the 20 cP search range');
+  assert(noClamp.includes('baseMuCp') && noClamp.includes('topMuCp') && !noClamp.includes('topWithdraw'), 'only materials unclamped');
+  near(readLevers(applyLevers(p, up.settings, { noClamp })).baseMuCp, 22.8, 1e-9, 'applied unclamped');
+  near(readLevers(applyLevers(p, up.settings)).baseMuCp, 20, 1e-9, 'clamped by default');
+  const c = list.find((q) => q.tag === 'corner top withdraw +10% & viscosity +20%');
+  near(c.settings.topWithdraw, +(st.topWithdraw * 1.1).toPrecision(3), 1e-12, 'corner withdraw');
+  near(c.settings.topMuCp, +(st.topMuCp * 1.2).toPrecision(3), 1e-12, 'corner viscosity');
+  return `${list.length} perturbations`;
 });
 
 run();
