@@ -143,7 +143,51 @@ export function robustPerturbations(settings, tol = ROBUST_TOLERANCES) {
   return { list: out, noClamp };
 }
 
+// ---------- tolerance-aware ("robust") objective
+// The four stacked-tolerance corners that bound the film build of each coat (night 5: these are
+// where the stack CoV is worst; single-lever tolerances stay inside them): the withdraw pump +10%
+// with a lot +20% more viscous (thickest that coat gets) and −10% / −20% (thinnest).
+export const ROBUST_CORNERS = [
+  { tag: 'top thick', rel: { topWithdraw: 0.1, topMuCp: 0.2 } },
+  { tag: 'top thin', rel: { topWithdraw: -0.1, topMuCp: -0.2 } },
+  { tag: 'base thick', rel: { baseWithdraw: 0.1, baseMuCp: 0.2 } },
+  { tag: 'base thin', rel: { baseWithdraw: -0.1, baseMuCp: -0.2 } },
+];
+
+// The corner settings around `settings` (pumps clamped to the machine limits, viscosities not).
+export function robustCornerSettings(settings, corners = ROBUST_CORNERS) {
+  return corners.map((c) => {
+    const s = { ...settings };
+    for (const [id, r] of Object.entries(c.rel)) {
+      const raw = settings[id] * (1 + r);
+      const L = OPT_LEVERS[id];
+      s[id] = roundLever(id, ROBUST_TOLERANCES[id]?.material ? raw : Math.min(L.hi, Math.max(L.lo, raw)));
+    }
+    return { tag: c.tag, settings: s };
+  });
+}
+
+// Combine the nominal run's score and the corner runs' scores (from scoreTwoCoat) into one value
+// to minimise: the worst stack CoV over nominal + corners, plus the nominal run's penalties, plus
+// the largest constraint penalty of any corner except the film-build target (a "thin" corner is
+// thin by construction; the build target applies to the nominal setting only).
+export function robustScore(nominal, corners) {
+  const thinW = OPT_PENALTY_WEIGHTS.stackThin;
+  const cov = (s) => (isFinite(s.stackCov) ? s.stackCov : 10);
+  const all = [nominal, ...corners];
+  const worst = all.reduce((a, s) => (cov(s) > cov(a) ? s : a), nominal);
+  const nomPen = nominal.score - cov(nominal);
+  const cornerPen = Math.max(0, ...corners.map((s) => s.score - cov(s) - thinW * (s.violations?.stackThin || 0)));
+  return {
+    score: cov(worst) + nomPen + cornerPen,
+    worstCov: cov(worst), worstIndex: all.indexOf(worst) - 1, // −1 = nominal
+    nominalCov: cov(nominal),
+    feasibleAll: nominal.feasible && corners.every((s) => Object.entries(s.violations || {}).every(([k, v]) => k === 'stackThin' || v <= 1e-9)),
+  };
+}
+
 // ---------- objective and constraints of a two-coat run
+export const OPT_PENALTY_WEIGHTS = { baseCure: 3, topCure: 3, coverage: 10, baseWet: 1, pool: 0.5, stackThin: 2 };
 export const OPT_CONSTRAINTS = { minCure: 0.9, minCoverage: 0.999, maxBaseWetFrac: 0.25, maxPoolUl: 0.3 };
 
 // result: what `simulate` returns. Returns the metrics the optimization tracks, the constraint
@@ -177,7 +221,7 @@ export function scoreTwoCoat(result, opts = {}) {
     // the search trades thickness for uniformity (relative shortfall of the mean stack)
     stackThin: C.minStackUm ? Math.max(0, 1 - out.stackMean / C.minStackUm) : 0,
   };
-  const W = { baseCure: 3, topCure: 3, coverage: 10, baseWet: 1, pool: 0.5, stackThin: 2 };
+  const W = OPT_PENALTY_WEIGHTS;
   let penalty = 0;
   for (const k of Object.keys(v)) penalty += W[k] * v[k];
   const cyclePenalty = opts.cycleCapS ? 0.05 * Math.max(0, cycleS - opts.cycleCapS) / 60 : 0;

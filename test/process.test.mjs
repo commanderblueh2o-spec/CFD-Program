@@ -5,7 +5,7 @@ import { COATINGS, SUBSTRATES, contactAngleOWRK, coatFilmSurface, resolveTopcoat
 import { getPreset } from '../src/core/presets.js';
 import { frameLiquid, autoMagnifier, drawnBoreFraction } from '../src/core/drawn.js';
 import { fitParameter } from '../src/core/calibrate.js';
-import { scoreTwoCoat, readLevers, OPT_LEVERS, applyLevers, robustPerturbations } from '../src/core/optimize.js';
+import { scoreTwoCoat, readLevers, OPT_LEVERS, applyLevers, robustPerturbations, robustCornerSettings } from '../src/core/optimize.js';
 
 const oil = { mu0: 0.1, evap0: 0, solids: 1, phiMax: 1, thick: 0, cure: { model: 'none' } };
 
@@ -436,6 +436,8 @@ test('optimized two-coat preset meets the process constraints, is more uniform t
   assert(!Sb.feasible && Sb.topCure < 0.9, 'the original settings under-cure the top coat');
   assert(Math.abs(So.stackMean / Sb.stackMean - 1) < 0.1, `film build kept: ${So.stackMean} vs ${Sb.stackMean} µm`);
   assert(So.stackCov < Sb.stackCov - 0.05, `stack CoV ${So.stackCov} vs original ${Sb.stackCov}`);
+  // tolerance-aware optimum (2026-12-07): 14.8% at the same build (v0.23.0: 16.9%, original 23.7%)
+  assert(So.stackCov < 0.16, `stack CoV ${So.stackCov} (optimum 14.8%)`);
   // slow top withdraw (2026-12-04): the HA film is pump-set, not drainage-set, so it no longer
   // thickens toward the tip (original 1.6×, fast-withdraw optimum 1.3×)
   assert(So.stackAxialRatio < 1.2, `axial ratio ${So.stackAxialRatio}`);
@@ -446,18 +448,21 @@ test('optimized two-coat preset meets the process constraints, is more uniform t
   return `tip deposit ${So.tipDepositRatio.toFixed(1)}× (original ${Sb.tipDepositRatio.toFixed(1)}×), stack ${So.stackMean.toFixed(2)} µm CoV ${(So.stackCov * 100).toFixed(1)}% (original ${Sb.stackMean.toFixed(2)} µm, ${(Sb.stackCov * 100).toFixed(1)}%), cure ${(So.baseCure * 100).toFixed(0)}/${(So.topCure * 100).toFixed(0)}% (original ${(Sb.baseCure * 100).toFixed(0)}/${(Sb.topCure * 100).toFixed(0)}%), cycle ${(So.cycleS / 60).toFixed(1)} vs ${(Sb.cycleS / 60).toFixed(1)} min`;
 });
 
-test('optimized two-coat preset stays feasible at the worst tolerance corner (top withdraw pump +10% with an HA lot +20% more viscous)', () => {
-  // the 2026-12-05 tolerance study: the stack CoV is most sensitive to the top coat's film build,
-  // and the worst case is the faster pump with the thicker HA (both thicken the drainage-prone film)
+test('optimized two-coat preset stays feasible and uniform at all four pump + coating-lot tolerance corners', () => {
+  // tolerance-aware optimum (2026-12-07): each coat's withdraw pump ±10% stacked with its lot
+  // viscosity ±20% (ROBUST_CORNERS). The worst corner is the thick top coat (faster pump, more
+  // viscous HA), which pushes the HA film toward the drainage regime: 16.5% (v0.23.0: 19.1%).
   const opt = getPreset('saiccs_pud_ha');
-  const { list, noClamp } = robustPerturbations(readLevers(opt));
-  const worst = list.find((p) => p.tag === 'corner top withdraw +10% & viscosity +20%');
-  const S = scoreTwoCoat(simulate(applyLevers(opt, worst.settings, { noClamp })));
-  assert(S.feasible, `infeasible: ${JSON.stringify(S.violations)}`);
-  assert(S.stackCov < 0.21, `stack CoV ${S.stackCov} (study: 19.1%)`);
-  assert(S.stackMean > 2.3 && S.stackMean < 2.6, `film build ${S.stackMean} µm (study: 2.43 µm, +9%)`);
-  assert(S.stackAxialRatio < 1.35 && S.tipDepositRatio < 4.5, `axial ${S.stackAxialRatio}×, tip ${S.tipDepositRatio}×`);
-  return `stack ${S.stackMean.toFixed(2)} µm CoV ${(S.stackCov * 100).toFixed(1)}%, axial ${S.stackAxialRatio.toFixed(2)}×, cure ${(S.baseCure * 100).toFixed(0)}/${(S.topCure * 100).toFixed(0)}%`;
+  const out = [];
+  for (const c of robustCornerSettings(readLevers(opt))) {
+    const S = scoreTwoCoat(simulate(applyLevers(opt, c.settings, { noClamp: ['baseMuCp', 'topMuCp'] })));
+    assert(S.feasible, `${c.tag} infeasible: ${JSON.stringify(S.violations)}`);
+    assert(S.stackCov < 0.18, `${c.tag}: stack CoV ${S.stackCov} (study ≤ 16.5%)`);
+    assert(S.stackMean > 1.9 && S.stackMean < 2.55, `${c.tag}: film build ${S.stackMean} µm (study 2.00–2.40 µm)`);
+    assert(S.stackAxialRatio < 1.25 && S.tipDepositRatio < 4.5, `${c.tag}: axial ${S.stackAxialRatio}×, tip ${S.tipDepositRatio}×`);
+    out.push(`${c.tag} ${S.stackMean.toFixed(2)} µm ${(S.stackCov * 100).toFixed(1)}%`);
+  }
+  return out.join(', ');
 });
 
 run();

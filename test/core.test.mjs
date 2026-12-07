@@ -7,7 +7,7 @@ import { FilmSolver } from '../src/core/film.js';
 import { coatingMesh, meshVolume, heldBody } from '../src/core/drawn.js';
 import { diffSpecs, resampleField, diffStats } from '../src/core/compare.js';
 import { fitParameter } from '../src/core/calibrate.js';
-import { OPT_LEVERS, applyLevers, readLevers, leverToUnit, leverFromUnit, scoreTwoCoat, compassSearch, nelderMeadBox, twoCoatStageRoles, robustPerturbations } from '../src/core/optimize.js';
+import { OPT_LEVERS, applyLevers, readLevers, leverToUnit, leverFromUnit, scoreTwoCoat, compassSearch, nelderMeadBox, twoCoatStageRoles, robustPerturbations, robustCornerSettings, robustScore, ROBUST_CORNERS } from '../src/core/optimize.js';
 import { fieldZoneStats } from '../src/core/metrics.js';
 import { COATINGS, SUBSTRATES, contactAngleOWRK } from '../src/core/materials.js';
 import { viscosity, levelingRate, jeffreysDrainage, dipFilmOuter, brethertonFilm, capillaryLength, dipSpeedAt, dipWithdrawTable, dipPositionAt } from '../src/core/physics.js';
@@ -660,6 +660,25 @@ test('optimizer tolerance study: perturbations around a point respect the machin
   near(c.settings.topWithdraw, +(st.topWithdraw * 1.1).toPrecision(3), 1e-12, 'corner withdraw');
   near(c.settings.topMuCp, +(st.topMuCp * 1.2).toPrecision(3), 1e-12, 'corner viscosity');
   return `${list.length} perturbations`;
+});
+
+test('optimizer robust objective: worst stack CoV over the pump+lot corners, build target on the nominal run only', () => {
+  const st = { ...readLevers(getPreset('saiccs_pud_ha')), baseMuCp: 10, topWithdraw: 9.5 };
+  const cs = robustCornerSettings(st);
+  assert(cs.length === ROBUST_CORNERS.length && cs.map((c) => c.tag).join() === 'top thick,top thin,base thick,base thin', 'four corners');
+  near(cs[0].settings.topWithdraw, 10, 1e-12, 'pump clamped to the 10 mL/min machine limit');
+  near(cs[0].settings.topMuCp, +(st.topMuCp * 1.2).toPrecision(3), 1e-12, 'lot +20%');
+  near(cs[2].settings.baseMuCp, 12, 1e-12, 'base lot +20% (may leave the search range)');
+  near(cs[3].settings.baseWithdraw, +(st.baseWithdraw * 0.9).toPrecision(3), 1e-12, 'base pump −10%');
+  assert(cs[0].settings.baseWithdraw === st.baseWithdraw, 'a corner only moves its own coat');
+  const S = (cov, v = {}) => { const vio = { baseCure: 0, topCure: 0, coverage: 0, baseWet: 0, pool: 0, stackThin: 0, ...v }; let pen = 0; const W = { baseCure: 3, topCure: 3, coverage: 10, baseWet: 1, pool: 0.5, stackThin: 2 }; for (const k in vio) pen += W[k] * vio[k]; return { stackCov: cov, violations: vio, feasible: pen === 0, score: cov + pen }; };
+  const a = robustScore(S(0.15), [S(0.19), S(0.14, { stackThin: 0.08 }), S(0.17), S(0.16, { stackThin: 0.05 })]);
+  assert(Math.abs(a.score - 0.19) < 1e-12 && a.worstIndex === 0 && a.feasibleAll, 'thin corners are not penalised for build; worst corner sets the score');
+  const b = robustScore(S(0.15, { stackThin: 0.1 }), [S(0.12), S(0.12), S(0.12), S(0.12)]);
+  assert(Math.abs(b.score - (0.15 + 0.2)) < 1e-12 && b.worstIndex === -1 && !b.feasibleAll, 'nominal build shortfall is penalised');
+  const c = robustScore(S(0.15), [S(0.16, { topCure: 0.05 }), S(0.12), S(0.12), S(0.12)]);
+  assert(Math.abs(c.score - (0.16 + 0.15)) < 1e-12 && !c.feasibleAll, 'an under-cured corner is penalised');
+  return 'corners and aggregation as specified';
 });
 
 run();

@@ -9,6 +9,10 @@
 //   node tools/optimize.mjs eval key=value …               one run at given settings
 //   node tools/optimize.mjs robust [--from preset|best]    tolerance study around the start point (pumps ±10%,
 //                                                          viscosity lot ±10/20%, air ±10%, −3 °C, jets ±20%, corners)
+//   node tools/optimize.mjs robust-search --levers a,b [--runs 40] [--method nm|compass]
+//                                                          minimise the WORST stack CoV over the nominal point and the
+//                                                          four pump+lot corners (ROBUST_CORNERS); each evaluation is
+//                                                          5 whole-process runs; best kept in best-robust*.json
 // key=value on the other commands moves the start point (e.g. topWithdraw=0.15).
 // Common options: --preset saiccs_pud_ha, --from best|preset (start point; default best if
 // docs/optimization/best.json exists), --ns <rows>, --jobs <workers> (default: CPU count, ≤ 4),
@@ -22,7 +26,7 @@ import { cpus } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { getPreset } from '../src/core/presets.js';
 import { simulate } from '../src/core/processes.js';
-import { OPT_LEVERS, applyLevers, readLevers, scoreTwoCoat, leverToUnit, leverFromUnit, roundLever, compassSearch, nelderMeadBox, robustPerturbations } from '../src/core/optimize.js';
+import { OPT_LEVERS, applyLevers, readLevers, scoreTwoCoat, leverToUnit, leverFromUnit, roundLever, compassSearch, nelderMeadBox, robustPerturbations, robustCornerSettings, robustScore, ROBUST_CORNERS } from '../src/core/optimize.js';
 
 if (!isMainThread) {
   parentPort.on('message', ({ id, spec, cycleCapS, constraints }) => {
@@ -147,6 +151,41 @@ async function main() {
     const ok = out.filter((p) => p.S);
     const covs = ok.map((p) => p.S.stackCov), builds = ok.map((p) => p.S.stackMean);
     console.log(`\nWorst stack CoV ${pct(Math.max(...covs))} (start ${pct(startS.stackCov)}); build ${Math.min(...builds).toFixed(2)}–${Math.max(...builds).toFixed(2)} µm; infeasible: ${ok.filter((p) => !p.S.feasible).map((p) => p.tag).join('; ') || 'none'}`);
+  } else if (cmd === 'robust-search') {
+    // tolerance-aware search: each point = nominal + the four corners; objective = worst stack CoV
+    // (robustScore). The film-build target (--min-stack) applies to the nominal run only.
+    const rbPath = dir + (minStack ? `best-robust-stack${minStack}um.json` : 'best-robust.json');
+    let rbBest = existsSync(rbPath) ? JSON.parse(readFileSync(rbPath, 'utf8')) : null;
+    const rStart = { ...start, ...(rbBest && opt.from !== 'preset' && opt.from !== 'best' ? rbBest.settings : {}), ...kv };
+    const noClamp = ['baseMuCp', 'topMuCp'];
+    const pct = (x) => `${(x * 100).toFixed(1)}%`;
+    const robustEval = async (settings, tag) => {
+      const nominal = Object.fromEntries(Object.entries({ ...rStart, ...settings }).map(([k, v]) => [k, roundLever(k, v)]));
+      const corners = robustCornerSettings(nominal);
+      const Ss = await Promise.all([evaluate(nominal, `${tag} nominal`, { noBest: true }), ...corners.map((c) => evaluate(c.settings, `${tag} ${c.tag}`, { noClamp, noBest: true }))]);
+      if (Ss.some((S) => !S)) return { score: Infinity };
+      const R = robustScore(Ss[0], Ss.slice(1));
+      const worstTag = R.worstIndex < 0 ? 'nominal' : corners[R.worstIndex].tag;
+      console.log(`  ⇒ robust ${R.score.toFixed(4)}: worst ${pct(R.worstCov)} (${worstTag}), nominal ${pct(R.nominalCov)} ${Ss[0].stackMean.toFixed(2)} µm, ${R.feasibleAll ? 'all feasible' : 'INFEASIBLE somewhere'}`);
+      if (normalGrid && R.feasibleAll && (!rbBest || R.score < rbBest.robust.score)) {
+        rbBest = { preset: presetId, night, ns, settings: nominal, robust: { ...R, worstTag }, nominal: Ss[0], corners: Object.fromEntries(corners.map((c, i) => [c.tag, Ss[i + 1]])) };
+        writeFileSync(rbPath, JSON.stringify(rbBest, null, 2) + '\n');
+        console.log(`    ↳ new best robust point (worst CoV ${pct(R.worstCov)})`);
+      }
+      return R;
+    };
+    console.log(`robust start: ${fmtSet(rStart)}`);
+    if (opt.runs === '0') { await robustEval({}, 'rcheck'); } else {
+      const runs = +(opt.runs || 40);
+      const f = async (u) => (await robustEval(Object.fromEntries(levers.map((l, i) => [l, leverFromUnit(l, u[i])])), 'rsearch')).score;
+      const u0 = levers.map((l) => leverToUnit(l, rStart[l]));
+      const method = opt.method || 'nm';
+      const r = method === 'nm'
+        ? await nelderMeadBox(f, u0, { maxRuns: runs, step: +(opt.step || 0.08) })
+        : await compassSearch(f, u0, { maxRuns: runs, step: +(opt.step || 0.1), parallel: false });
+      console.log(`\nrobust ${method} search: ${r.runs} points, best robust score ${r.f.toFixed(4)} at ${fmtSet(Object.fromEntries(levers.map((l, i) => [l, roundLever(l, leverFromUnit(l, r.u[i]))])))}`);
+    }
+    if (rbBest) console.log(`best robust so far: worst ${pct(rbBest.robust.worstCov)} (${rbBest.robust.worstTag}), nominal ${pct(rbBest.nominal.stackCov)} ${rbBest.nominal.stackMean.toFixed(2)} µm, ${fmtSet(rbBest.settings)}`);
   } else throw new Error(`Unknown command ${cmd}`);
 
   console.log(`\n${runCount} runs in ${((Date.now() - t0) / 60000).toFixed(1)} min; best feasible so far: ${bestNow ? `score ${bestNow.score.score.toFixed(4)} (stack CoV ${(bestNow.score.stackCov * 100).toFixed(1)}%) ${fmtSet(bestNow.settings)}` : 'none'}`);

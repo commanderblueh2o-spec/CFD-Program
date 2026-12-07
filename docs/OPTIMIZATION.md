@@ -3,38 +3,42 @@
 Owner priority (2026-11-30): the most uniform **cured** coating stack (PUD basecoat + HA topcoat) from the SAICCS two-coat process, by adjusting the coating viscosities, HACS cure temperature/time, heated air and tip jets (SCFH) and the fill/withdraw pumps.
 
 ## How to continue
-- `saiccs_pud_ha` holds the optimized settings (v0.23.0, night 4) and `saiccs_pud_ha_baseline` the original ones; `--preset saiccs_pud_ha_baseline` evaluates against the original. Searches since night 2 use `--cycle-cap 1200` (20 min).
-- `node tools/optimize.mjs baseline | scan | search | verify | eval | robust` (see the header of `tools/optimize.mjs`). Physics-free bookkeeping (levers, ranges, score, searches) is in `src/core/optimize.js`.
+- `saiccs_pud_ha` holds the optimized settings (v0.24.0, night 6: tolerance-aware) and `saiccs_pud_ha_baseline` the original ones; `--preset saiccs_pud_ha_baseline` evaluates against the original. Searches since night 2 use `--cycle-cap 1200` (20 min).
+- `node tools/optimize.mjs baseline | scan | search | verify | eval | robust | robust-search` (see the header of `tools/optimize.mjs`). Physics-free bookkeeping (levers, ranges, score, searches) is in `src/core/optimize.js`.
 - Every run is appended to `docs/optimization/runs.jsonl` (settings, all metrics, grid, constraint set). The best feasible point at the normal grid (ns = 120) is kept in `docs/optimization/best.json` (no thickness target) and `best-stack<µm>um.json` (with `--min-stack`); a search starts from it with `--from best`, so later nights continue instead of starting over. `key=value` arguments move the start point.
 - Files from night 4 (tip jets 15 SCFH already in them): `best-stack1.8um.json`, `best-stack2um.json`, `best-stack2.2um.json` (all levers, base up to 20 cP) and `best-stack2.21um.json` (= the 2.2 µm track **with the base held at 10 cP**; `--min-stack 2.21` only keeps it apart). `best.json` and `best-stack1.5um.json` are from nights 1–2 and still have 5 SCFH jets: pass `baseJetScfh=15 topJetScfh=15`.
 - Objective: area-weighted CoV of the total dry stack (base + top) over the evaluation zone (s = 1–34 mm). Constraints (penalised; "feasible" = all met): both coats ≥ 90% cured at the end (base: at the moment the top coat goes on), coverage ≥ 99.9% for both coats, base coat solvent left ≤ 25% of its solids when the top coat goes on, no tip pool > 0.3 µL at either settle point, and an optional minimum mean stack (`--min-stack`). Soft cycle-time cap. Also tracked: top-coat CoV, axial ratio of the stack (top third vs bottom third of the zone), tip deposit (largest row mean below the zone ÷ zone mean), cycle time.
+- Tolerance-aware search (night 6): `robust-search --min-stack 2.2 --levers …` scores each point by the **worst** stack CoV over the nominal run and the four pump+lot corners (`ROBUST_CORNERS`: each coat's withdraw pump ±10% with its lot ±20%; 5 runs per point); the build target applies to the nominal run only. Its best point is in `best-robust-stack2.2um.json` (top cure 640 s there; 570 s gives the same result and is what the preset uses). `--runs 0` just scores the start point.
 - Ranges: pumps 0.1–10 mL/min, heated air 20–60 SCFH at 60–80 °C (owner's machine limits); base 1–20 cP, top 200–1000 cP; base cure 60–900 s, top cure 120–1800 s; tip jets 0–20 SCFH.
 
-## Applied to the preset (v0.23.0, 2026-12-04; earlier v0.22.0/v0.22.1)
-`saiccs_pud_ha` uses the best point found **at the original film build** (dry stack ≈ 2.2 µm) **with the PUD basecoat kept at 10 cP** ("a little above water"); the original settings are kept as `saiccs_pud_ha_baseline`. A test (`test/process.test.mjs`) checks that the preset meets every constraint, beats the baseline by > 5 points of stack CoV at the same build (±10%), keeps the axial ratio < 1.2×, the tip deposit < 4.5× and the cycle within 5% of the original.
+## Applied to the preset (v0.24.0, 2026-12-07; earlier v0.22.0/v0.22.1/v0.23.0)
+`saiccs_pud_ha` uses the best **tolerance-aware** point found at the original film build (dry stack ≈ 2.2 µm) **with the PUD basecoat kept at 10 cP** ("a little above water"); the original settings are kept as `saiccs_pud_ha_baseline`. Tests (`test/process.test.mjs`) check that the preset meets every constraint, has a stack CoV < 16%, beats the baseline by > 5 points at the same build (±10%), keeps the axial ratio < 1.2×, the tip deposit < 4.5× and the cycle within 5% of the original, and that all four pump+lot corners stay feasible with stack CoV < 18%.
 
-| Setting | Original (`saiccs_pud_ha_baseline`) | v0.22.1 (nights 2–3) | **v0.23.0 (night 4)** |
-|---|---|---|---|
-| Base coat (PUD) viscosity | 5 cP | 10 cP | 10 cP |
-| Top coat (HA) viscosity | 500 cP | 270 cP | **520 cP** |
-| Base coat fill / withdraw pump | 1.2 / 1.2 mL/min | 1.2 / 1.0 mL/min | 1.2 / **0.95** mL/min |
-| Top coat fill / withdraw pump | 1.2 / 1.2 mL/min | 1.2 / 7.0 mL/min | 1.2 / **0.38** mL/min |
-| HACS base coat cure | 30 SCFH at 60 °C, 240 s | 42 SCFH at 80 °C, 180 s | **20 SCFH** at 80 °C, **240 s** |
-| HACS top coat cure | 30 SCFH at 60 °C, 600 s | 27 SCFH at 80 °C, 600 s | **31 SCFH** at 80 °C, **570 s** |
-| Tip jets (both cures) | 5 SCFH | 15 SCFH | 15 SCFH |
+| Setting | Original (`saiccs_pud_ha_baseline`) | v0.22.1 (nights 2–3) | v0.23.0 (night 4) | **v0.24.0 (night 6)** |
+|---|---|---|---|---|
+| Base coat (PUD) viscosity | 5 cP | 10 cP | 10 cP | 10 cP |
+| Top coat (HA) viscosity | 500 cP | 270 cP | 520 cP | **611 cP** |
+| Base coat fill / withdraw pump | 1.2 / 1.2 mL/min | 1.2 / 1.0 mL/min | 1.2 / 0.95 mL/min | 1.2 / **0.982** mL/min |
+| Top coat fill / withdraw pump | 1.2 / 1.2 mL/min | 1.2 / 7.0 mL/min | 1.2 / 0.38 mL/min | 1.2 / **0.285** mL/min |
+| HACS base coat cure | 30 SCFH at 60 °C, 240 s | 42 SCFH at 80 °C, 180 s | 20 SCFH at 80 °C, 240 s | **20.3** SCFH at 80 °C, 240 s |
+| HACS top coat cure | 30 SCFH at 60 °C, 600 s | 27 SCFH at 80 °C, 600 s | 31 SCFH at 80 °C, 570 s | **30.6** SCFH at 80 °C, 570 s |
+| Tip jets (both cures) | 5 SCFH | 15 SCFH | 15 SCFH | 15 SCFH |
 
-| Result | Original | v0.22.1 | **v0.23.0** | v0.23.0, ns = 200 | v0.23.0, tip rows ×2 |
-|---|---|---|---|---|---|
-| Dry stack mean | 2.28 µm | 2.23 µm | 2.23 µm | 2.25 µm | 2.24 µm |
-| **Stack CoV** | **23.7%** | **18.7%** | **16.9%** | 16.8% (v0.22.1: 19.0%) | 17.0% (v0.22.1: 19.1%) |
-| Base / top coat CoV | 15 / 33% | 19 / 30% | 12 / 22% | 12 / 22% | 12 / 22% |
-| Axial ratio (stack) | 1.63× | 1.31× | **1.15×** | 1.14× | 1.10× |
-| Tip deposit (÷ zone mean) | 9.7× | 3.1× | **2.4×** | 2.9× | 3.1× |
-| Cure base / top | 86 / 68% ✗ | 97 / 99% | 100 / 98% | 100 / 98% | 100 / 98% |
-| Tip pool at the settle points | 0 | 0 | 0 | 0 | 0 |
-| Cycle time | 17.8 min | 16.6 min | 18.0 min | | |
+| Result | Original | v0.22.1 | v0.23.0 | **v0.24.0** | v0.24.0, ns = 200 | v0.24.0, tip rows ×2 |
+|---|---|---|---|---|---|---|
+| Dry stack mean | 2.28 µm | 2.23 µm | 2.23 µm | 2.20 µm | 2.21 µm | 2.21 µm |
+| **Stack CoV** | **23.7%** | **18.7%** | **16.9%** | **14.8%** | 14.9% (v0.23.0: 16.8%) | 14.9% (v0.23.0: 17.0%) |
+| **Worst pump+lot corner** (stack CoV) | — | — | 19.1% | **16.5%** | 16.4% (v0.23.0: 19.0%) | |
+| Base / top coat CoV | 15 / 33% | 19 / 30% | 12 / 22% | 12 / 18.5% | 12 / 18.5% | 12 / 18.8% |
+| Axial ratio (stack) | 1.63× | 1.31× | 1.15× | **1.07×** | 1.08× | 1.04× |
+| Tip deposit (÷ zone mean) | 9.7× | 3.1× | 2.4× | 2.6× | 3.1× | 3.0× |
+| Cure base / top | 86 / 68% ✗ | 97 / 99% | 100 / 98% | 100 / 99% | 100 / 99% | 100 / 99% |
+| Tip pool at the settle points | 0 | 0 | 0 | 0 | 0 | 0 |
+| Cycle time | 17.8 min | 16.6 min | 18.0 min | 18.3 min | | |
 
-Why it works (night 4): a slow top withdraw (0.38 mL/min, meniscus ~1 mm/s in the nozzle) lays down a pump-set HA film that is about as thick as gravity drainage can hold before the heated air sets it, so it no longer drains toward the tip (top coat 1.6× → 1.15× thicker at the bottom of the zone); the more viscous HA (520 cP, close to the owner's original ~500 cP) keeps the film build at ~1.24 µm despite the slow meniscus. The faster v0.22 withdraw (7 mL/min of a 270 cP HA) made the drainage film, which is inherently √x-shaped. The base coat is withdrawn a little slower and cured with gentle air (20 SCFH), which keeps it flat (CoV 19 → 12%). Price: +1.4 min of cycle (the slow withdraw takes ~1 min longer).
+Why the night-6 point is better (and more robust): the top coat is withdrawn even more slowly (0.285 mL/min) and the lost build is made up with a more viscous HA (611 cP). A slower meniscus lays down a film further below the thickness gravity drainage can hold before the heated air sets it, so the HA film is pump-set over the whole bore (top coat 22 → 18.5% CoV, axial 1.15 → 1.07×), and a +10% pump with a +20% lot no longer tips it into the drainage regime (worst corner 19.1 → 16.5%). The base withdraw is a touch faster (0.95 → 0.98 mL/min) to carry a little more of the build in the flat PUD layer. The air flows moved by < 0.5 SCFH (no practical change). The search's 640 s top cure gives the same result at 570 s (both 99% cured), so the cure time is unchanged and the cycle grows only 0.3 min (slower withdraw).
+
+Why the v0.23.0 point worked (night 4): a slow top withdraw (0.38 mL/min, meniscus ~1 mm/s in the nozzle) lays down a pump-set HA film that is about as thick as gravity drainage can hold before the heated air sets it, so it no longer drains toward the tip (top coat 1.6× → 1.15× thicker at the bottom of the zone); the more viscous HA (520 cP, close to the owner's original ~500 cP) keeps the film build at ~1.24 µm despite the slow meniscus. The faster v0.22 withdraw (7 mL/min of a 270 cP HA) made the drainage film, which is inherently √x-shaped. The base coat is withdrawn a little slower and cured with gentle air (20 SCFH), which keeps it flat (CoV 19 → 12%). Price: +1.4 min of cycle (the slow withdraw takes ~1 min longer).
 
 Points not applied (they need a decision from the owner):
 | Point | Stack mean | Stack CoV | Top CoV | Axial | Cure base/top | Cycle | Settings (differences from the v0.23.0 preset) |
@@ -46,6 +50,32 @@ Points not applied (they need a decision from the owner):
 | Thinner stack, 1.5 µm (`best-stack1.5um.json`, night 2; 15 SCFH jets) | 1.50 µm | 9.2% | 11% | 1.05× | 100 / 100% | 19.2 min | top withdraw 0.168, top 445 cP, base 9.1 cP, base withdraw 0.66 |
 
 **Owner decisions:** (1) a thicker PUD basecoat (20 cP, still in the stated 1–20 cP range) gives the same stack build at 12.8% instead of 16.9%: the base viscosity only sets the base film build (at fixed other settings, 10 → 20 cP takes the stack 1.78 → 2.23 µm while its CoV stays 11.7–12.8%); is a ~20 cP PUD acceptable? (2) What dry thickness does the stack need? About 1.8 µm with the 10 cP PUD gives ~12%.
+
+## 2026-12-07 — night 6: tolerance-aware search with the PUD at 10 cP, applied (≈ 460 whole-process runs, ≈ 30 min on 2 workers)
+
+Still no owner decisions on the 20 cP PUD or the stack thickness, so tonight did night 5's next step: minimise the **worst** stack CoV over the pump+lot tolerances rather than the nominal CoV, keeping the 10 cP PUD and the ~2.2 µm build. New command `robust-search` (bookkeeping `robustCornerSettings` / `robustScore` in `src/core/optimize.js`, unit-tested): each point is run nominally and at the four corners that bound each coat's build (withdraw pump ±10% with that coat's lot ±20%); score = worst stack CoV + the nominal run's penalties (incl. the 2.2 µm build target) + any corner's constraint penalty (not the build: a thin corner is thin by construction). Levers: top withdraw, HA viscosity, base withdraw, top and base heated air, top cure time (PUD 10 cP, 80 °C, jets 15 SCFH and fill pumps fixed: the night-5 study showed they don't move the build or the CoV).
+
+| Search | Points (runs) | Worst corner CoV | Nominal CoV / build | Settings |
+|---|---|---|---|---|
+| start = v0.23.0 preset | 1 (5) | 19.1% (top thick) | 16.9% / 2.23 µm | top withdraw 0.38, HA 520 cP, base withdraw 0.95, air 20 / 31 SCFH, top cure 570 s |
+| Nelder–Mead, step 0.08 | 50 (250) | 16.6% (top thick) | 14.9% / 2.20 µm | top withdraw 0.285, HA 611 cP, base withdraw 0.982, air 20.3 / 29.6 SCFH, top cure 640 s |
+| compass refinement, step 0.05 | 30 (150, some cached) | **16.5%** (top thick) | **14.8%** / 2.20 µm | as above, top air 30.6 SCFH |
+| same, top cure 570 / 600 s | 2 (10) | 16.5% | 14.8% / 2.20 µm, cure 99% | cycle 18.3 / 18.8 min (640 s: 19.5 min) |
+| grid check ns = 200: new / v0.23.0 | 2 (10) | 16.4% / 19.0% | 14.9% / 16.8% | |
+| tip rows ×2 (nominal) | 1 | | 14.9% / 2.21 µm, axial 1.04×, tip 3.0× | |
+
+Full tolerance study of the applied point (`robust --from preset`, 35 runs, ns = 120): every single tolerance and every corner is feasible; stack 2.00–2.40 µm, CoV 13.4–16.5% (v0.23.0: 15.0–19.1%). Single tolerances: ±10% top withdraw → 14.1 / 15.6%, HA lot ±20% → 14.0 / 15.7%, ±10% base withdraw → 14.8 / 15.6%; air ±10%, jets ±20%, −3 °C and fill pumps ≤ 0.2 point. Worst corners: top thick 16.5% (axial 1.14×), base thick 16.3%; the thin corners are more uniform (13.4–14.6%).
+
+Findings:
+- **Robust and nominal agree here**: the search for the best worst case also found a better nominal point (14.8% vs night 4's 15.8% at the same 10 cP PUD and 2.2 µm). Night 4 had stopped at the top withdraw of ~0.36 mL/min; going slower while raising the HA viscosity to keep the build is better on both counts, because it moves the HA film away from the drainage limit.
+- The CoV is still set by the HA top coat (18.5%); the PUD layer is at 12%. With the PUD held at 10 cP, getting the stack much below ~15% at 2.2 µm needs the 20 cP PUD (12.8%, worst 14.1%) or a thinner stack.
+- The HA viscosity moved to 611 cP (owner's original ~500 cP; still inside the 200–1000 cP range). If the HA lot can't be made that viscous, the night-4/v0.23.0 settings (520 cP, 0.38 mL/min) remain a good fallback.
+
+### Next
+- Owner: a ~20 cP PUD (12.8%) vs the 10 cP PUD (now 14.8%, worst case 16.5%); required dry stack; tip-jet flow limit; whether a ~610 cP HA is practical.
+- Robust search on the 20 cP candidate (worst corner 14.1% today) if the owner accepts it.
+- Results panel: the headline "Uniformity" card shows the top coat's CoV for a two-coat run (19%); the optimization objective is the stack CoV (14.8%). Show the stack CoV there (or both).
+- Trace the ~2 µL left unaccounted in the `saiccs_ha_heated` mass balance.
 
 ## 2026-12-05 — night 5: tolerance study of the applied point and the 20 cP candidate (≈ 75 whole-process runs, ≈ 3 CPU-minutes)
 
