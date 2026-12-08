@@ -23,6 +23,19 @@ const t0 = Date.now();
 await page.click('#run');
 await page.waitForFunction(() => document.querySelector('#run').disabled === false && document.querySelector('.metric'), null, { timeout: 600000 });
 console.log('run finished in', ((Date.now() - t0) / 1000).toFixed(1), 's');
+// two-coat run: the headline thickness and uniformity cards must show the dry stack (base + top),
+// the quantity the process optimization targets, not the top coat alone
+const headline = await page.evaluate(() => {
+  const m = window.coatsimState.result.metrics, cards = [...document.querySelectorAll('#results .metric')].map((c) => c.innerText.replace(/\s+/g, ' ').trim());
+  return { stack: m.stack ? { mean: m.stack.mean, cov: m.stack.cov } : null, topCov: m.dry.cov, cards };
+});
+console.log('headline cards:', headline.cards.join(' | '));
+if (headline.stack) {
+  const u = headline.cards.find((c) => c.startsWith('Stack uniformity')), d = headline.cards.find((c) => c.startsWith('Dry stack'));
+  const want = (headline.stack.cov * 100).toFixed(headline.stack.cov < 0.2 ? 1 : 0);
+  if (!u || !u.includes(want + '% CoV') || !d) { console.error(`FAIL: two-coat headline should show the stack CoV ${want}% (cards: ${headline.cards.join(' | ')})`); process.exitCode = 1; }
+  else console.log(`headline shows the stack: CoV ${want}% (top coat ${(headline.topCov * 100).toFixed(0)}%)`);
+}
 // let the animation play a moment, then capture three moments of the process
 await page.waitForTimeout(1500);
 for (const [n, frac] of [[1, 0.22], [2, 0.3], [3, 0.6], [4, 1]]) {

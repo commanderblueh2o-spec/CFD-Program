@@ -51,6 +51,15 @@ Points not applied (they need a decision from the owner):
 
 **Owner decisions:** (1) a thicker PUD basecoat (20 cP, still in the stated 1–20 cP range) gives the same stack build at 12.8% instead of 16.9%: the base viscosity only sets the base film build (at fixed other settings, 10 → 20 cP takes the stack 1.78 → 2.23 µm while its CoV stays 11.7–12.8%); is a ~20 cP PUD acceptable? (2) What dry thickness does the stack need? About 1.8 µm with the 10 cP PUD gives ~12%.
 
+## 2026-12-08 — night 7: results panel shows the stack (no new optimization runs)
+
+Health check green (all tests, preset regression: every preset < 60 s; `saiccs_pud_ha` 3.7 s, stack 2.20 µm at 14.8%, unchanged). Still no owner decisions, so tonight closed the night-6 "Next" UI item instead of searching further: for a two-coat run the app's headline cards now show the dry stack and its CoV (14.8%), the objective here, instead of the top coat's 19%, and the A/B comparison reports stack mean and stack CoV (v0.24.1). Best point and preset unchanged (v0.24.0 settings above).
+
+### Next
+- Owner: a ~20 cP PUD (12.8%, worst case 14.1%) vs the 10 cP PUD (14.8%, worst case 16.5%); required dry stack; tip-jet flow limit; whether a ~610 cP HA is practical.
+- Robust search on the 20 cP candidate if the owner accepts it.
+- Two-coat A/B difference map over the stack; trace the ~2 µL left unaccounted in the `saiccs_ha_heated` mass balance.
+
 ## 2026-12-07 — night 6: tolerance-aware search with the PUD at 10 cP, applied (≈ 460 whole-process runs, ≈ 30 min on 2 workers)
 
 Still no owner decisions on the 20 cP PUD or the stack thickness, so tonight did night 5's next step: minimise the **worst** stack CoV over the pump+lot tolerances rather than the nominal CoV, keeping the 10 cP PUD and the ~2.2 µm build. New command `robust-search` (bookkeeping `robustCornerSettings` / `robustScore` in `src/core/optimize.js`, unit-tested): each point is run nominally and at the four corners that bound each coat's build (withdraw pump ±10% with that coat's lot ±20%); score = worst stack CoV + the nominal run's penalties (incl. the 2.2 µm build target) + any corner's constraint penalty (not the build: a thin corner is thin by construction). Levers: top withdraw, HA viscosity, base withdraw, top and base heated air, top cure time (PUD 10 cP, 80 °C, jets 15 SCFH and fill pumps fixed: the night-5 study showed they don't move the build or the CoV).

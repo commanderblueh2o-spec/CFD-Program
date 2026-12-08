@@ -35,9 +35,13 @@ check((await page.textContent('.refbar')).includes('This run is reference A'), '
 await page.$eval('#matForm .srow input[type=range]', (el) => { el.value = Number(el.value) * 0.8; el.dispatchEvent(new Event('input')); el.dispatchEvent(new Event('change')); });
 await runAndWait();
 const cmp = await page.textContent('.cmp');
-check(cmp.includes('Compared with reference A') && cmp.includes('Dry film, µm'), 'comparison table shown');
+// a two-coat run compares the dry stack (base + top); lowering the first coating's viscosity
+// (the base coat there) thins the stack, not the top coat
+const two = cmp.includes('Dry stack, µm');
+check(cmp.includes('Compared with reference A') && (cmp.includes('Dry film, µm') || (two && cmp.includes('Stack CoV'))), `comparison table shown${two ? ' (two-coat: stack rows)' : ''}`);
 check(/Coating — Viscosity/.test(cmp), 'settings diff names the viscosity change');
-const deltaText = (await page.locator('.cmp-t tr').nth(1).locator('td').nth(3).textContent()).trim();
+const deltaRow = two ? page.locator('.cmp-t tr', { hasText: 'Dry stack, µm' }) : page.locator('.cmp-t tr').nth(1);
+const deltaText = (await deltaRow.locator('td').nth(3).textContent()).trim();
 check(/^−0\.\d+.*%$/.test(deltaText), `thinner film from lower viscosity shown as a negative delta (${deltaText})`);
 console.log('difference summary:', (await page.locator('.cmp > .hint').nth(2).textContent()).trim());
 await page.screenshot({ path: `${out}/cmp-1-results.png` });

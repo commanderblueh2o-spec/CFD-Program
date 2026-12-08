@@ -5392,7 +5392,7 @@ const {  } = (() => {
 
 
 
-const VERSION = '0.24.0';
+const VERSION = '0.24.1';
 const $ = (s) => document.querySelector(s);
 const el = (tag, attrs = {}, html = '') => { const e = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (html) e.innerHTML = html; return e; };
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -6232,7 +6232,7 @@ function snapshotOf(res) {
     geo: { Ni, Nj, L: geo.L, flat: !!geo.flat, s: Array.from(geo.s), voidMask: geo.voidMask ? Array.from(geo.voidMask) : null },
     dry: Array.from(dry, r4), axial: { s, mean },
     history: { t: H.map((h) => r4(h.t)), dry: H.map((h) => r4(h.dry * 1e6)) },
-    metrics: { dry: m.dry, coverage: m.coverage, cureMean: m.cureMean, cureOn: res._coat.cure.model !== 'none', zoneMm: m.zoneMm, defects: m.defects.map((d) => ({ severity: d.severity, title: d.title })) },
+    metrics: { dry: m.dry, stack: m.stack ? { mean: m.stack.mean, p5: m.stack.p5, p95: m.stack.p95, cov: m.stack.cov } : null, coverage: m.coverage, cureMean: m.cureMean, cureOn: res._coat.cure.model !== 'none', zoneMm: m.zoneMm, defects: m.defects.map((d) => ({ severity: d.severity, title: d.title })) },
   };
 }
 function saveRef() { try { if (state.ref) localStorage.setItem(REF_KEY, JSON.stringify(state.ref)); else localStorage.removeItem(REF_KEY); } catch { /* storage full or unavailable: the reference lasts for this session */ } }
@@ -6333,9 +6333,10 @@ function compareHTML(res) {
     <h4>Compared with reference A</h4>
     <div class="hint cmp-name" title="${esc(A.name)}">A: ${esc(A.name)}</div><div class="hint">pinned ${new Date(A.when).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}</div>
     <table class="data cmp-t"><tr><th></th><th>A</th><th>This run</th><th>Δ</th></tr>
-      ${row('Dry film, µm', fmt(ma.dry.mean), fmt(m.dry.mean), delta(m.dry.mean, ma.dry.mean, Math.abs(m.dry.mean - ma.dry.mean) < 0.1 ? 3 : 2, '', true))}
-      ${row('P5–P95, µm', `${fmt(ma.dry.p5)}–${fmt(ma.dry.p95)}`, `${fmt(m.dry.p5)}–${fmt(m.dry.p95)}`, '')}
-      ${row('Uniformity (CoV)', (ma.dry.cov * 100).toFixed(0) + '%', (m.dry.cov * 100).toFixed(0) + '%', delta(m.dry.cov * 100, ma.dry.cov * 100, 0, ' pt'))}
+      ${row(m.stack || ma.stack ? 'Top coat dry, µm' : 'Dry film, µm', fmt(ma.dry.mean), fmt(m.dry.mean), delta(m.dry.mean, ma.dry.mean, Math.abs(m.dry.mean - ma.dry.mean) < 0.1 ? 3 : 2, '', true))}
+      ${row(m.stack || ma.stack ? 'Top coat P5–P95, µm' : 'P5–P95, µm', `${fmt(ma.dry.p5)}–${fmt(ma.dry.p95)}`, `${fmt(m.dry.p5)}–${fmt(m.dry.p95)}`, '')}
+      ${row(m.stack || ma.stack ? 'Top coat CoV' : 'Uniformity (CoV)', (ma.dry.cov * 100).toFixed(0) + '%', (m.dry.cov * 100).toFixed(0) + '%', delta(m.dry.cov * 100, ma.dry.cov * 100, 0, ' pt'))}
+      ${m.stack || ma.stack ? row('Dry stack, µm', ma.stack ? fmt(ma.stack.mean) : '—', m.stack ? fmt(m.stack.mean) : '—', m.stack && ma.stack ? delta(m.stack.mean, ma.stack.mean, 2, '', true) : '') + row('<b>Stack CoV</b>', ma.stack ? (ma.stack.cov * 100).toFixed(1) + '%' : '—', m.stack ? (m.stack.cov * 100).toFixed(1) + '%' : '—', m.stack && ma.stack ? delta(m.stack.cov * 100, ma.stack.cov * 100, 1, ' pt') : '') : ''}
       ${row('Coverage', p(ma.coverage) + '%', p(m.coverage) + '%', delta(m.coverage * 100, ma.coverage * 100, 1, ' pt'))}
       ${cureOn ? row('Cured', (ma.cureMean * 100).toFixed(0) + '%', (m.cureMean * 100).toFixed(0) + '%', delta(m.cureMean * 100, ma.cureMean * 100, 0, ' pt')) : ''}
       ${row('Critical / warn', fd(ma.defects), fd(m.defects), '')}
@@ -6373,14 +6374,19 @@ function renderResultsPanel() {
   const cureOn = res._coat.cure.model !== 'none';
   const card = (k, v, u, s) => `<div class="metric"><div class="k">${k}</div><div class="v">${v}<small>${u}</small></div><div class="s">${s}</div></div>`;
   const def = (d) => `<div class="defect"><div class="t"><span class="badge ${d.severity}">${icon[d.severity]} ${sevLabel[d.severity]}</span>${esc(d.title)}</div><div class="d">${esc(d.detail)}</div>${d.fix ? `<div class="f">→ ${esc(d.fix)}</div>` : ''}</div>`;
+  // two-coat run: the part ends up with the cured stack (base + top), so the headline thickness and
+  // uniformity are the stack's (what the process optimization targets); each coat is in the table
+  const hs = m.stack || m.dry, two = !!(m.layers && m.stack);
+  const even = (c) => (c < 0.15 ? 'even' : c < 0.35 ? 'moderate' : 'uneven');
+  const pct1 = (c) => (c * 100).toFixed(c < 0.2 ? 1 : 0);
   box.innerHTML = `
     <div class="metric-grid">
-      ${card(m.layers ? 'Top coat dry (mean)' : 'Dry film (mean)', fmt(m.dry.mean), 'µm', `range ${fmt(m.dry.p5)}–${fmt(m.dry.p95)} µm`)}
+      ${card(two ? 'Dry stack (mean)' : m.layers ? 'Top coat dry (mean)' : 'Dry film (mean)', fmt(hs.mean), 'µm', `range ${fmt(hs.p5)}–${fmt(hs.p95)} µm${two ? ' (base + top)' : ''}`)}
       ${card('Coverage', (m.coverage * 100).toFixed(m.coverage > 0.995 ? 0 : 1), '%', 'of the evaluated surface')}
-      ${card('Uniformity', (m.dry.cov * 100).toFixed(0), '% CoV', m.dry.cov < 0.15 ? 'even' : m.dry.cov < 0.35 ? 'moderate' : 'uneven')}
-      ${cureOn ? card('Cured', (m.cureMean * 100).toFixed(0), '%', m.cureMean > 0.9 ? 'fully cured' : 'under-cured') : card('Wet film (mean)', fmt(m.wet.mean), 'µm', 'non-curing coating')}
+      ${card(two ? 'Stack uniformity' : 'Uniformity', two ? pct1(hs.cov) : (hs.cov * 100).toFixed(0), '% CoV', two ? `${even(hs.cov)} · top coat ${(m.dry.cov * 100).toFixed(0)}%` : even(hs.cov))}
+      ${cureOn ? (() => { const cl = two ? m.layers.filter((L) => L.cureOn) : [], c = cl.length > 1 ? Math.min(...cl.map((L) => L.cureMean)) : m.cureMean; return card('Cured', (c * 100).toFixed(0), '%', (c > 0.9 ? 'fully cured' : 'under-cured') + (cl.length > 1 ? ' (both coats)' : '')); })() : card('Wet film (mean)', fmt(m.wet.mean), 'µm', 'non-curing coating')}
     </div>
-    ${m.layers ? `<table class="kv layers"><tr><td></td><td>Dry (mean)</td><td>CoV</td><td>Cure</td></tr>${m.layers.map((L) => `<tr><td>${L.role === 'base' ? 'Base coat' : 'Top coat'} <span class="muted">${esc(L.name.replace(/ \(.*\)/, ''))}</span></td><td>${fmt(L.dry.mean)} µm</td><td>${(L.dry.cov * 100).toFixed(0)}%</td><td>${L.cureOn ? (L.cureMean * 100).toFixed(0) + '%' : '—'}</td></tr>`).join('')}<tr><td><b>Total stack</b></td><td><b>${fmt(m.totalDryMean)} µm</b></td><td></td><td></td></tr></table>` : ''}
+    ${m.layers ? `<table class="kv layers"><tr><td></td><td>Dry (mean)</td><td>CoV</td><td>Cure</td></tr>${m.layers.map((L) => `<tr><td>${L.role === 'base' ? 'Base coat' : 'Top coat'} <span class="muted">${esc(L.name.replace(/ \(.*\)/, ''))}</span></td><td>${fmt(L.dry.mean)} µm</td><td>${(L.dry.cov * 100).toFixed(0)}%</td><td>${L.cureOn ? (L.cureMean * 100).toFixed(0) + '%' : '—'}</td></tr>`).join('')}<tr><td><b>Total stack</b></td><td><b>${fmt(m.stack ? m.stack.mean : m.totalDryMean)} µm</b></td><td>${m.stack ? `<b>${pct1(m.stack.cov)}%</b>` : ''}</td><td></td></tr></table>${m.stack ? `<div class="hint">Stack along the bore: ${m.stack.axialRatio < 1.005 ? 'flat' : `${m.stack.axialRatio.toFixed(2)}× thicker ${m.stack.bottomThird > m.stack.topThird ? 'toward the tip' : 'toward the proximal end'}`} (top vs bottom third of the zone); deposit at the tip ${m.stack.tipDepositRatio.toFixed(1)}× the zone mean.</div>` : ''}` : ''}
     ${refBarHTML(res)}
     <h4>Findings</h4>
     ${defects.length ? defects.slice(0, 4).map(def).join('') : '<div class="defect"><div class="t"><span class="badge ok">✓ OK</span>No problems found</div><div class="d">The film is continuous and reasonably even.</div></div>'}
