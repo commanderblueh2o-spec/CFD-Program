@@ -85,7 +85,7 @@ async function main() {
     const rec = { night, tag, ns, minStack, settings: rounded, ...(res.error ? { error: res.error } : res.score), wall: res.wall };
     appendFileSync(logPath, JSON.stringify(rec) + '\n');
     const S = res.score;
-    console.log(res.error ? `  [${tag}] FAILED ${res.error}` : `  [${tag}] score ${S.score.toFixed(4)}  stack ${S.stackMean.toFixed(2)} µm CoV ${(S.stackCov * 100).toFixed(1)}%  top CoV ${(S.topCov * 100).toFixed(1)}%  axial ${S.stackAxialRatio.toFixed(2)}×  tip ${S.tipDepositRatio.toFixed(1)}×  cure ${(S.baseCure * 100).toFixed(0)}/${(S.topCure * 100).toFixed(0)}%  cov ${(S.coverage * 100).toFixed(1)}%  baseWet ${(S.baseWetFrac * 100).toFixed(0)}%  pool ${S.poolMaxUl.toFixed(2)} µL  cycle ${(S.cycleS / 60).toFixed(1)} min  ${S.feasible ? 'OK' : 'infeasible'}  (${res.wall.toFixed(0)} s)  ${fmtSet(settings)}`);
+    console.log(res.error ? `  [${tag}] FAILED ${res.error}` : `  [${tag}] score ${S.score.toFixed(4)}  stack ${S.stackMean.toFixed(2)} µm CoV ${(S.stackCov * 100).toFixed(1)}%  top CoV ${(S.topCov * 100).toFixed(1)}%  axial ${S.stackAxialRatio.toFixed(2)}×  edge ${S.stackEdgeMm.toFixed(1)} mm (${(S.stackEdgeShare * 100).toFixed(0)}% var, beyond ${(S.stackInteriorCov * 100).toFixed(1)}%)  tip ${S.tipDepositRatio.toFixed(1)}×  cure ${(S.baseCure * 100).toFixed(0)}/${(S.topCure * 100).toFixed(0)}%  cov ${(S.coverage * 100).toFixed(1)}%  baseWet ${(S.baseWetFrac * 100).toFixed(0)}%  pool ${S.poolMaxUl.toFixed(2)} µL  cycle ${(S.cycleS / 60).toFixed(1)} min  ${S.feasible ? 'OK' : 'infeasible'}  (${res.wall.toFixed(0)} s)  ${fmtSet(settings)}`);
     if (!res.error && normalGrid && !eo.noBest && S.feasible && (!bestNow || S.score < bestNow.score.score)) {
       bestNow = { preset: presetId, night, ns, settings: rounded, score: S };
       writeFileSync(bestPath, JSON.stringify(bestNow, null, 2) + '\n');
@@ -120,10 +120,10 @@ async function main() {
     const out = await Promise.all(jobsList);
     const startS = await evaluate({}, 'start');
     console.log('\nSensitivity (one at a time; Δ vs the start point):');
-    console.log('| Setting | Value | Stack CoV | Δ CoV | Top CoV | Axial | Base/top cure | Pool µL | Cycle min | Feasible |');
+    console.log('| Setting | Value | Stack mean | Stack CoV | Δ CoV | Top CoV | Axial | Edge mm (var share) | CoV beyond edge | Base/top cure | Pool µL | Cycle min | Feasible |');
     console.log('|---|---|---|---|---|---|---|---|---|---|');
-    console.log(`| start | — | ${(startS.stackCov * 100).toFixed(1)}% | — | ${(startS.topCov * 100).toFixed(1)}% | ${startS.stackAxialRatio.toFixed(2)}× | ${(startS.baseCure * 100).toFixed(0)}/${(startS.topCure * 100).toFixed(0)}% | ${startS.poolMaxUl.toFixed(2)} | ${(startS.cycleS / 60).toFixed(1)} | ${startS.feasible ? 'yes' : 'no'} |`);
-    for (const { l, v, S } of out) if (S) console.log(`| ${l} | ${+v.toPrecision(3)} ${OPT_LEVERS[l].unit} | ${(S.stackCov * 100).toFixed(1)}% | ${((S.stackCov - startS.stackCov) * 100).toFixed(1)} | ${(S.topCov * 100).toFixed(1)}% | ${S.stackAxialRatio.toFixed(2)}× | ${(S.baseCure * 100).toFixed(0)}/${(S.topCure * 100).toFixed(0)}% | ${S.poolMaxUl.toFixed(2)} | ${(S.cycleS / 60).toFixed(1)} | ${S.feasible ? 'yes' : 'no'} |`);
+    console.log(`| start | — | ${startS.stackMean.toFixed(2)} µm | ${(startS.stackCov * 100).toFixed(1)}% | — | ${(startS.topCov * 100).toFixed(1)}% | ${startS.stackAxialRatio.toFixed(2)}× | ${startS.stackEdgeMm.toFixed(1)} (${(startS.stackEdgeShare * 100).toFixed(0)}%) | ${(startS.stackInteriorCov * 100).toFixed(1)}% | ${(startS.baseCure * 100).toFixed(0)}/${(startS.topCure * 100).toFixed(0)}% | ${startS.poolMaxUl.toFixed(2)} | ${(startS.cycleS / 60).toFixed(1)} | ${startS.feasible ? 'yes' : 'no'} |`);
+    for (const { l, v, S } of out) if (S) console.log(`| ${l} | ${+v.toPrecision(3)} ${OPT_LEVERS[l].unit} | ${S.stackMean.toFixed(2)} µm | ${(S.stackCov * 100).toFixed(1)}% | ${((S.stackCov - startS.stackCov) * 100).toFixed(1)} | ${(S.topCov * 100).toFixed(1)}% | ${S.stackAxialRatio.toFixed(2)}× | ${S.stackEdgeMm.toFixed(1)} (${(S.stackEdgeShare * 100).toFixed(0)}%) | ${(S.stackInteriorCov * 100).toFixed(1)}% | ${(S.baseCure * 100).toFixed(0)}/${(S.topCure * 100).toFixed(0)}% | ${S.poolMaxUl.toFixed(2)} | ${(S.cycleS / 60).toFixed(1)} | ${S.feasible ? 'yes' : 'no'} |`);
   } else if (cmd === 'search') {
     const runs = +(opt.runs || 30);
     const f = async (u) => { const S = await evaluate(Object.fromEntries(levers.map((l, i) => [l, leverFromUnit(l, u[i])])), 'search'); return S ? S.score : Infinity; };

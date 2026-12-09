@@ -54,7 +54,35 @@ export function fieldZoneStats(geo, zoneMm, fieldUm) {
     axialRatio = Math.max(topThird, bottomThird) / Math.max(Math.min(topThird, bottomThird), 1e-9);
   }
   const tipMax = tipRows.length ? Math.max(...tipRows) : 0;
-  return { ...st, topThird, bottomThird, axialRatio, tipDepositMax: tipMax, tipDepositRatio: st.mean > 0 ? tipMax / st.mean : 0 };
+  // Proximal edge zone: rows from the start of the zone (the open, upper end of a vertical bore)
+  // whose mean stays below 90% of the zone's median row mean, i.e. the film thinned by drainage
+  // from the dry upper edge (Jeffreys; see drainageEdgeLength). Reported with its share of the
+  // zone's variance and the CoV of the rest of the zone, so the edge can be told apart from
+  // non-uniformity along the rest of the bore.
+  let edgeRows = 0;
+  if (rowMean.length >= 3) {
+    const med = [...rowMean].sort((a, b) => a - b)[Math.floor(rowMean.length / 2)];
+    while (edgeRows < rowMean.length - 1 && rowMean[edgeRows] < 0.9 * med) edgeRows++;
+  }
+  let edgeMm = 0, edgeVar = 0, iW = 0, iS = 0, iV = 0, zi = -1;
+  for (let i = 0; i < Ni; i++) {
+    if (geo.s[i] < z0 || geo.s[i] > z1) continue;
+    zi++;
+    const edge = zi < edgeRows;
+    if (edge) edgeMm = (geo.s[i] - z0) * 1e3 + (geo.dsR ? geo.dsR[i] : geo.ds) * 0.5e3;
+    for (let j = 0; j < Nj; j++) {
+      const k = i * Nj + j;
+      if (geo.voidMask && geo.voidMask[k]) continue;
+      const w = geo.area[k], v = fieldUm[k];
+      if (edge) edgeVar += w * (v - st.mean) ** 2;
+      else { iW += w; iS += w * v; iV += w * v * v; }
+    }
+  }
+  const iMean = iW > 0 ? iS / iW : 0;
+  const interiorCov = iMean > 0 ? Math.sqrt(Math.max(0, iV / iW - iMean * iMean)) / iMean : 0;
+  const totVar = st.std * st.std * st.area;
+  return { ...st, topThird, bottomThird, axialRatio, tipDepositMax: tipMax, tipDepositRatio: st.mean > 0 ? tipMax / st.mean : 0,
+    edgeMm, edgeVarShare: totVar > 0 ? edgeVar / totVar : 0, interiorMean: iMean, interiorCov };
 }
 
 export function computeMetrics(ctx, stages) {

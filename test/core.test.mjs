@@ -10,7 +10,7 @@ import { fitParameter } from '../src/core/calibrate.js';
 import { OPT_LEVERS, applyLevers, readLevers, leverToUnit, leverFromUnit, scoreTwoCoat, compassSearch, nelderMeadBox, twoCoatStageRoles, robustPerturbations, robustCornerSettings, robustScore, ROBUST_CORNERS } from '../src/core/optimize.js';
 import { fieldZoneStats } from '../src/core/metrics.js';
 import { COATINGS, SUBSTRATES, contactAngleOWRK } from '../src/core/materials.js';
-import { viscosity, levelingRate, jeffreysDrainage, dipFilmOuter, brethertonFilm, capillaryLength, dipSpeedAt, dipWithdrawTable, dipPositionAt } from '../src/core/physics.js';
+import { viscosity, levelingRate, jeffreysDrainage, drainageEdgeLength, dipFilmOuter, brethertonFilm, capillaryLength, dipSpeedAt, dipWithdrawTable, dipPositionAt } from '../src/core/physics.js';
 
 function rnd(seed) { let s = seed; return () => ((s = (s * 16807) % 2147483647) / 2147483647); }
 
@@ -105,6 +105,44 @@ test('vertical gravity drainage approaches the Jeffreys solution', () => {
   }
   assert(errMax < 0.06, 'Jeffreys mismatch ' + (errMax * 100).toFixed(1) + '% ' + out.join(' '));
   return out.join(', ') + ` (${fs.stats.steps} steps, ${fs.stats.rejected} rejected)`;
+});
+
+test('a uniform film draining below a dry upper edge thins only over the analytic edge zone x_e = h0² ρ g t / μ', () => {
+  // the proximal-opening zone of a withdrawn vertical bore: Jeffreys above x_e, untouched h0 below
+  const L = 30; // mm
+  const mu = 0.5, h0 = 50e-6, t = 150;
+  const { geo, fs } = couponSolver({ L, W: 1, ns: 150, mu, nphi: 5 });
+  fs.setGravity([0, 0, 9.81]);
+  for (let k = 0; k < geo.N; k++) { fs.h[k] = h0; fs.m[k] = h0; }
+  fs.dt = 1e-3;
+  fs.advance(t, null, { dtMax: 2 });
+  const xe = drainageEdgeLength(h0, mu, fs.rho, t, 9.81);
+  const at = (x) => fs.h[Math.round(x / (L * 1e-3) * geo.Ni - 0.5) * geo.Nj + 2];
+  const out = [];
+  let errMax = 0;
+  for (const f of [0.3, 0.6]) { const x = f * xe, hj = jeffreysDrainage(mu, fs.rho, x, t, 9.81); errMax = Math.max(errMax, Math.abs(at(x) - hj) / hj); out.push(`${(x * 1e3).toFixed(1)} mm: ${(at(x) * 1e6).toFixed(1)}/${(hj * 1e6).toFixed(1)} µm`); }
+  for (const f of [1.3, 1.8]) { const x = f * xe; errMax = Math.max(errMax, Math.abs(at(x) - h0) / h0); out.push(`${(x * 1e3).toFixed(1)} mm: ${(at(x) * 1e6).toFixed(1)}/${(h0 * 1e6).toFixed(1)} µm`); }
+  assert(xe > 3e-3 && xe < 15e-3, 'edge zone in the coupon ' + xe);
+  assert(errMax < 0.07, 'edge zone mismatch ' + (errMax * 100).toFixed(1) + '% ' + out.join(' '));
+  return `x_e = ${(xe * 1e3).toFixed(1)} mm; ` + out.join(', ');
+});
+
+test('zone statistics find the proximal edge zone, its share of the variance and the CoV beyond it', () => {
+  const spec = { geometry: { type: 'catheter', length: 30, od: 3, id: 2 }, surface: 'inner', grid: { ns: 60, nphi: 16 } };
+  const geo = buildGeometry(spec);
+  // 0.5 µm over the first 4 mm of the zone (from 2 mm), then 1 µm with ±10% around the bore
+  const f = new Float64Array(geo.N);
+  for (let i = 0; i < geo.Ni; i++) for (let j = 0; j < geo.Nj; j++) f[i * geo.Nj + j] = geo.s[i] * 1e3 < 6 ? 0.5 : 1 + 0.1 * Math.cos((2 * Math.PI * j) / geo.Nj);
+  const z = fieldZoneStats(geo, [2, 28], f);
+  near(z.edgeMm, 4, 1e-9, 'edge length');
+  near(z.interiorMean, 1, 1e-9, 'interior mean');
+  near(z.interiorCov, 0.1 / Math.SQRT2, 1e-9, 'interior CoV');
+  const fe = 4 / 26, mean = fe * 0.5 + (1 - fe), varTot = fe * (0.5 - mean) ** 2 + (1 - fe) * ((1 - mean) ** 2 + 0.005);
+  near(z.edgeVarShare, (fe * (0.5 - mean) ** 2) / varTot, 1e-9, 'edge share of the variance');
+  // no edge: a flat field
+  const z2 = fieldZoneStats(geo, [2, 28], new Float64Array(geo.N).fill(1));
+  assert(z2.edgeMm === 0 && z2.edgeVarShare === 0, 'no edge on a flat field');
+  return `edge ${z.edgeMm.toFixed(1)} mm, ${(z.edgeVarShare * 100).toFixed(0)}% of the variance, CoV ${(z.cov * 100).toFixed(1)}% → ${(z.interiorCov * 100).toFixed(2)}% beyond it`;
 });
 
 test('dip-coating and Bretherton laws reproduce known limits', () => {

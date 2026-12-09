@@ -94,6 +94,12 @@ export function brethertonFilm(R, mu, U, gamma) {
 
 // Jeffreys (1930) gravity drainage of a vertical film: h(x,t) = sqrt(mu x / (rho g t))
 export function jeffreysDrainage(mu, rho, x, t, g = G0) { return Math.sqrt((mu * x) / (rho * g * t)); }
+// Upper-edge drainage zone: a vertical film of uniform initial thickness h0 below a dry upper
+// edge (the open proximal end of a filled-and-withdrawn bore) thins to the Jeffreys profile
+// only where that profile is thinner than h0, i.e. over x < x_e = h0² ρ g t / (μ) (from
+// sqrt(μ x / (ρ g t)) = h0). Below x_e the film has only translated down, still h0 thick.
+// t is the time the film flows before it sets; x_e grows with the square of the film thickness.
+export function drainageEdgeLength(h0, mu, rho, t, g = G0) { return (h0 * h0 * rho * g * t) / mu; }
 
 // Linear capillary levelling decay rate of a sinusoid of wavenumber k on a film h0.
 export function levelingRate(gamma, mu, h0, k) { return (gamma * h0 * h0 * h0 * k ** 4) / (3 * mu); }

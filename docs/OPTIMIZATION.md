@@ -3,12 +3,13 @@
 Owner priority (2026-11-30): the most uniform **cured** coating stack (PUD basecoat + HA topcoat) from the SAICCS two-coat process, by adjusting the coating viscosities, HACS cure temperature/time, heated air and tip jets (SCFH) and the fill/withdraw pumps.
 
 ## How to continue
-- `saiccs_pud_ha` holds the optimized settings (v0.24.0, night 6: tolerance-aware) and `saiccs_pud_ha_baseline` the original ones; `--preset saiccs_pud_ha_baseline` evaluates against the original. Searches since night 2 use `--cycle-cap 1200` (20 min).
+- `saiccs_pud_ha` holds the optimized settings (v0.24.0, night 6: tolerance-aware; unchanged on night 8) and `saiccs_pud_ha_baseline` the original ones; `--preset saiccs_pud_ha_baseline` evaluates against the original. Searches since night 2 use `--cycle-cap 1200` (20 min).
 - `node tools/optimize.mjs baseline | scan | search | verify | eval | robust | robust-search` (see the header of `tools/optimize.mjs`). Physics-free bookkeeping (levers, ranges, score, searches) is in `src/core/optimize.js`.
 - Every run is appended to `docs/optimization/runs.jsonl` (settings, all metrics, grid, constraint set). The best feasible point at the normal grid (ns = 120) is kept in `docs/optimization/best.json` (no thickness target) and `best-stack<µm>um.json` (with `--min-stack`); a search starts from it with `--from best`, so later nights continue instead of starting over. `key=value` arguments move the start point.
 - Files from night 4 (tip jets 15 SCFH already in them): `best-stack1.8um.json`, `best-stack2um.json`, `best-stack2.2um.json` (all levers, base up to 20 cP) and `best-stack2.21um.json` (= the 2.2 µm track **with the base held at 10 cP**; `--min-stack 2.21` only keeps it apart). `best.json` and `best-stack1.5um.json` are from nights 1–2 and still have 5 SCFH jets: pass `baseJetScfh=15 topJetScfh=15`.
 - Objective: area-weighted CoV of the total dry stack (base + top) over the evaluation zone (s = 1–34 mm). Constraints (penalised; "feasible" = all met): both coats ≥ 90% cured at the end (base: at the moment the top coat goes on), coverage ≥ 99.9% for both coats, base coat solvent left ≤ 25% of its solids when the top coat goes on, no tip pool > 0.3 µL at either settle point, and an optional minimum mean stack (`--min-stack`). Soft cycle-time cap. Also tracked: top-coat CoV, axial ratio of the stack (top third vs bottom third of the zone), tip deposit (largest row mean below the zone ÷ zone mean), cycle time.
-- Tolerance-aware search (night 6): `robust-search --min-stack 2.2 --levers …` scores each point by the **worst** stack CoV over the nominal run and the four pump+lot corners (`ROBUST_CORNERS`: each coat's withdraw pump ±10% with its lot ±20%; 5 runs per point); the build target applies to the nominal run only. Its best point is in `best-robust-stack2.2um.json` (top cure 640 s there; 570 s gives the same result and is what the preset uses). `--runs 0` just scores the start point.
+- Tolerance-aware search (night 6): `robust-search --min-stack 2.2 --levers …` scores each point by the **worst** stack CoV over the nominal run and the four pump+lot corners (`ROBUST_CORNERS`: each coat's withdraw pump ±10% with its lot ±20%; 5 runs per point); the build target applies to the nominal run only. Its best point is in `best-robust-stack2.2um.json` (since night 8 the 1000 cP HA point, not the preset; night 6's point is the preset itself). `--runs 0` just scores the start point.
+- Since night 8 every run also reports the **proximal edge zone** of the stack (`edge` = rows from the top of the zone whose mean is < 90% of the zone's median row, drained from the open upper end before the film set; its share of the stack variance; and the CoV of the rest of the zone, `stackEdgeMm`, `stackEdgeShare`, `stackInteriorCov`). The objective is unchanged (whole zone, 1–34 mm).
 - Ranges: pumps 0.1–10 mL/min, heated air 20–60 SCFH at 60–80 °C (owner's machine limits); base 1–20 cP, top 200–1000 cP; base cure 60–900 s, top cure 120–1800 s; tip jets 0–20 SCFH.
 
 ## Applied to the preset (v0.24.0, 2026-12-07; earlier v0.22.0/v0.22.1/v0.23.0)
@@ -47,9 +48,53 @@ Points not applied (they need a decision from the owner):
 | Thinner stack, 2.0 µm (`best-stack2um.json`) | 2.01 µm | 11.7% | 15.2% | 1.06× | 100 / 99% | 18.5 min | base 18.9 cP, top 418 cP, base withdraw 0.57, top withdraw 0.27, base air 22, top air 31 SCFH, base cure 235 s, top cure 565 s |
 | Thinner stack, 1.8 µm, base 10 cP (night-4 scan) | 1.78 µm | 11.7% | 15.2% | 1.02× | 100 / 98% | 18.6 min | the 20 cP point above with the base at 10 cP |
 | Thinner stack, 1.8 µm (`best-stack1.8um.json`) | 1.81 µm | 9.9% | 13.5% | 1.08× | 100 / 99% | 19.1 min | base 17.1 cP, top 521 cP, base withdraw 0.44, top withdraw 0.21, top air 31.5 SCFH |
+| Same build, base 10 cP, **HA 1000 cP** (`best-robust-stack2.2um.json`, night 8) | 2.21 µm | **12.9%** (ns 200: 12.6%), worst corner 14.3% | 14.6% | 1.04× | 100 / 98% | 19.2 min | HA 1000 cP, top withdraw 0.166, base withdraw 0.974, top air 33.6, base air 20 SCFH |
 | Thinner stack, 1.5 µm (`best-stack1.5um.json`, night 2; 15 SCFH jets) | 1.50 µm | 9.2% | 11% | 1.05× | 100 / 100% | 19.2 min | top withdraw 0.168, top 445 cP, base 9.1 cP, base withdraw 0.66 |
 
-**Owner decisions:** (1) a thicker PUD basecoat (20 cP, still in the stated 1–20 cP range) gives the same stack build at 12.8% instead of 16.9%: the base viscosity only sets the base film build (at fixed other settings, 10 → 20 cP takes the stack 1.78 → 2.23 µm while its CoV stays 11.7–12.8%); is a ~20 cP PUD acceptable? (2) What dry thickness does the stack need? About 1.8 µm with the 10 cP PUD gives ~12%.
+**Owner decisions:** (0, night 8) about two thirds of the remaining stack variance is the first ~4 mm below the proximal opening (the film drains from the open upper edge before it sets; beyond it the applied stack's CoV is 7.7%): is that end of the loading chamber part of the surface that matters, or should the evaluation zone start lower? And is a ~1000 cP HA lot practical (12.9% / worst 14.3% at the same 10 cP PUD and build, vs 14.8% / 16.5%)? (1) a thicker PUD basecoat (20 cP, still in the stated 1–20 cP range) gives the same stack build at 12.8% instead of 16.9%: the base viscosity only sets the base film build (at fixed other settings, 10 → 20 cP takes the stack 1.78 → 2.23 µm while its CoV stays 11.7–12.8%); is a ~20 cP PUD acceptable? (2) What dry thickness does the stack need? About 1.8 µm with the 10 cP PUD gives ~12%.
+
+## 2026-12-09 — night 8: where the remaining non-uniformity is, and a more viscous HA (≈ 200 whole-process runs, ≈ 6 min on 2 workers)
+
+Health check green (all tests; every preset < 60 s; `saiccs_pud_ha` 3.3 s, 2.20 µm at 14.8%, unchanged).
+
+### 1. Decomposing the applied preset's stack CoV (14.8%)
+Row means along the bore (dry µm, base / top): 0.57 / 0.60 at 1 mm, 0.89 / 0.92 at 4 mm, 1.08 / 1.25 at 10 mm, 1.08 / 1.45 at 21 mm, 0.97 / 1.11–1.24 in the nozzle; around the bore only ±4% (within-row CoV 4.4%). Stack CoV over sub-zones: 1–34 mm 14.8%, 3–34 mm 9.8%, **6–34 mm 7.5%**, 6–23 mm 5.4%, 23–34 mm (taper and nozzle) 9.9%.
+
+So most of what is left is the **proximal edge zone**: the first ~4 mm below the open upper end are thinner in both coats. Cause (checked against the frames of the top coat): the withdrawn film (Bretherton, h0 ≈ 57 µm wet for the HA in the 2.8 mm chamber at 0.19 mm/s) has no liquid above it, so it drains to the Jeffreys profile h = √(μx/ρgt) wherever that is thinner than h0, i.e. over x < x_e = h0² ρ g t / μ. With t ≈ 100 s (the rest of the withdraw plus the time until the heated air sets it) x_e ≈ 5 mm, as simulated (4.4 mm). It is the same for the PUD. New: `drainageEdgeLength` (`src/core/physics.js`) with a solver test (a uniform 50 µm film below a dry edge: Jeffreys within 4% above x_e = 7.1 mm, untouched h0 below it), and the zone statistics report the edge (`edgeMm`, its share of the variance, the CoV beyond it); the optimizer prints them and the app's results panel says it (v0.24.2). Applied preset: **edge 4.4 mm = 64% of the stack variance; CoV beyond it 7.7%**.
+
+x_e ∝ h0² t / μ: at a fixed film build, a more viscous coating withdrawn more slowly lays down the same h0 but holds it better, which is why the searches kept moving the HA up in viscosity. Air, jets and temperature can only shorten t after the withdraw, and more air shears the film at the taper (below).
+
+### 2. Local scan around the applied preset (ns = 120)
+| Change | Stack | Stack CoV | Top CoV | Axial | Edge (var share) | CoV beyond edge | Cycle |
+|---|---|---|---|---|---|---|---|
+| applied preset | 2.20 µm | 14.8% | 18.5% | 1.07× | 4.4 mm (64%) | 7.7% | 18.3 min |
+| HA 450 cP | 2.00 µm | 13.7% | 16.5% | 1.04× | 4.1 mm (66%) | 6.9% | 18.3 min |
+| HA 800 cP | 2.41 µm | 16.1% | 20.6% | 1.12× | 5.0 mm (61%) | 8.6% | 18.3 min |
+| HA 450 cP, top withdraw 0.387 (same build) | 2.17 µm | 16.0% | 21.3% | 1.11× | 4.7 mm (62%) | 8.5% | 18.0 min |
+| HA 800 cP, top withdraw 0.218 (same build) | 2.23 µm | 14.0% | 16.6% | 1.06× | 4.1 mm (65%) | 7.0% | 18.7 min |
+| **HA 1000 cP, top withdraw 0.174 (same build)** | 2.25 µm | **13.2%** | 15.2% | 1.06× | 4.1 mm (68%) | 6.3% | 19.2 min |
+| top air 20 / 45 / 60 SCFH | 2.25 / 2.16 / 2.13 µm | 15.2 / 15.2 / 14.9% | 20.2 / 19.1 / 18.6% | 1.18 / 1.03 / 1.04× | 5.0 / 4.1 / 3.5 mm | 7.1 / 9.3 / 9.3% | 18.3 min |
+| base air 35 / 50 SCFH | 2.15 / 2.11 µm | 16.3 / 16.9% | 18.5% | 1.03 / 1.09× | 4.4 / 4.1 mm | 10.4 / 11.6% | 18.3 min |
+| base withdraw 0.7 / 1.4 mL/min | 2.02 / 2.40 µm | 13.9 / 17.9% | 18.5% | 1.10 / 1.14× | 4.4 / 5.9 mm | 7.5 / 8.8% | 18.5 / 18.2 min |
+| 20 cP PUD candidate (`best-stack2.2um.json`) | 2.20 µm | 12.8% | 15.2% | 1.03× | 3.8 mm (67%) | 6.2% | 18.6 min |
+
+More heated air shortens the edge (60 SCFH: 3.5 mm) but strips the film at the taper, so the CoV beyond the edge rises (7.7 → 9.3%) and the total does not improve. The viscous-HA / slow-withdraw direction keeps paying off up to the 1000 cP top of the HA range.
+
+### 3. Tolerance-aware search with the HA up to 1000 cP (PUD 10 cP, stack ≥ 2.2 µm)
+`robust-search` (Nelder–Mead, step 0.06; levers top withdraw, HA viscosity, base withdraw, top and base air; 36 points × 5 runs) from HA 1000 cP / top withdraw 0.174:
+
+| Point | Nominal stack | Nominal CoV | Worst corner | Top CoV | Axial | Tip | Cure | Cycle |
+|---|---|---|---|---|---|---|---|---|
+| applied preset (v0.24.0) | 2.20 µm | 14.8% (ns 200: 14.9%) | 16.5% (top thick) | 18.5% | 1.07× | 2.6× | 100/99% | 18.3 min |
+| start: HA 1000 cP, top withdraw 0.174 | 2.25 µm | 13.2% | 14.7% (base thick) | 15.2% | 1.06× | 2.0× | 100/99% | 19.2 min |
+| **best: HA 1000 cP, top withdraw 0.166, base withdraw 0.974, top air 33.6, base air 20 SCFH** | 2.21 µm | **12.9%** (ns 200: **12.6%**) | **14.3%** (base thick) | 14.6% (ns 200: 14.4%) | 1.04× | 1.9× | 100/98% | 19.2 min |
+
+The HA viscosity stayed at the 1000 cP bound (the search would go further). Gain over the applied preset: nominal −1.9 points, worst corner −2.2 points, at +0.9 min of cycle (the slower withdraw). **Not applied**: 1000 cP is twice the owner's ~500 cP HA, and a more viscous HA in practice usually means a different concentration or molecular weight, which also changes the solids and the film build; the model only changes the viscosity. It goes to the owner with the 20 cP PUD question.
+
+### Next
+- Owner: (a) does the first ~4 mm of the loading chamber below the proximal opening matter (it is ~2/3 of the remaining variance)? (b) Is a ~1000 cP HA lot practical (with its real solids)? (c) The 20 cP PUD, the required dry stack and the tip-jet flow limit (open since night 2–4).
+- If the owner accepts both the 20 cP PUD and a more viscous HA, a robust search with both (each alone gives ~12.8–12.9%).
+- Two-coat A/B difference map over the stack; trace the ~2 µL left unaccounted in the `saiccs_ha_heated` mass balance.
 
 ## 2026-12-08 — night 7: results panel shows the stack (no new optimization runs)
 

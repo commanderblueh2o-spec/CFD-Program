@@ -205,6 +205,7 @@ export function scoreTwoCoat(result, opts = {}) {
   const out = {
     stackMean: m.stack.mean, stackCov: m.stack.cov, stackP5: m.stack.p5, stackP95: m.stack.p95,
     stackAxialRatio: m.stack.axialRatio, tipDepositRatio: m.stack.tipDepositRatio,
+    stackEdgeMm: m.stack.edgeMm, stackEdgeShare: m.stack.edgeVarShare, stackInteriorCov: m.stack.interiorCov,
     baseMean: Lb.dry.mean, baseCov: Lb.dry.cov, topMean: Lt.dry.mean, topCov: Lt.dry.cov,
     baseCure: Lb.cureOn ? Lb.cureMean : 1, topCure: Lt.cureOn ? Lt.cureMean : 1,
     coverage: Math.min(Lb.coverage, Lt.coverage),

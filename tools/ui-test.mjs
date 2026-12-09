@@ -27,7 +27,8 @@ console.log('run finished in', ((Date.now() - t0) / 1000).toFixed(1), 's');
 // the quantity the process optimization targets, not the top coat alone
 const headline = await page.evaluate(() => {
   const m = window.coatsimState.result.metrics, cards = [...document.querySelectorAll('#results .metric')].map((c) => c.innerText.replace(/\s+/g, ' ').trim());
-  return { stack: m.stack ? { mean: m.stack.mean, cov: m.stack.cov } : null, topCov: m.dry.cov, cards };
+  const hint = [...document.querySelectorAll('#results .hint')].map((h) => h.innerText).find((t) => t.startsWith('Stack along the bore')) || '';
+  return { stack: m.stack ? { mean: m.stack.mean, cov: m.stack.cov, edgeMm: m.stack.edgeMm, interiorCov: m.stack.interiorCov } : null, topCov: m.dry.cov, cards, hint };
 });
 console.log('headline cards:', headline.cards.join(' | '));
 if (headline.stack) {
@@ -35,6 +36,10 @@ if (headline.stack) {
   const want = (headline.stack.cov * 100).toFixed(headline.stack.cov < 0.2 ? 1 : 0);
   if (!u || !u.includes(want + '% CoV') || !d) { console.error(`FAIL: two-coat headline should show the stack CoV ${want}% (cards: ${headline.cards.join(' | ')})`); process.exitCode = 1; }
   else console.log(`headline shows the stack: CoV ${want}% (top coat ${(headline.topCov * 100).toFixed(0)}%)`);
+  // the proximal edge zone (drained from the open upper end) is reported with the CoV beyond it
+  if (headline.stack.edgeMm > 0 && !(headline.hint.includes(`first ${headline.stack.edgeMm.toFixed(1)} mm`) && headline.hint.includes('CoV beyond them'))) { console.error(`FAIL: stack hint should report the ${headline.stack.edgeMm.toFixed(1)} mm proximal edge zone (hint: ${headline.hint})`); process.exitCode = 1; }
+  else console.log('stack hint:', headline.hint);
+  await page.locator('#results').screenshot({ path: `${out}/8-results.png` }).catch(() => {});
 }
 // let the animation play a moment, then capture three moments of the process
 await page.waitForTimeout(1500);
