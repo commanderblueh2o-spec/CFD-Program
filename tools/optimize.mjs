@@ -13,6 +13,7 @@
 //                                                          minimise the WORST stack CoV over the nominal point and the
 //                                                          four pump+lot corners (ROBUST_CORNERS); each evaluation is
 //                                                          5 whole-process runs; best kept in best-robust*.json
+//                                                          (--track <name>: best-robust-<name>*.json, a separate track)
 // key=value on the other commands moves the start point (e.g. topWithdraw=0.15).
 // Common options: --preset saiccs_pud_ha, --from best|preset (start point; default best if
 // docs/optimization/best.json exists), --ns <rows>, --jobs <workers> (default: CPU count, ≤ 4),
@@ -154,7 +155,9 @@ async function main() {
   } else if (cmd === 'robust-search') {
     // tolerance-aware search: each point = nominal + the four corners; objective = worst stack CoV
     // (robustScore). The film-build target (--min-stack) applies to the nominal run only.
-    const rbPath = dir + (minStack ? `best-robust-stack${minStack}um.json` : 'best-robust.json');
+    // --track <name> keeps a separate best point (e.g. a lever set the owner has not accepted yet)
+    const track = opt.track ? `-${opt.track}` : '';
+    const rbPath = dir + (minStack ? `best-robust${track}-stack${minStack}um.json` : `best-robust${track}.json`);
     let rbBest = existsSync(rbPath) ? JSON.parse(readFileSync(rbPath, 'utf8')) : null;
     const rStart = { ...start, ...(rbBest && opt.from !== 'preset' && opt.from !== 'best' ? rbBest.settings : {}), ...kv };
     const noClamp = ['baseMuCp', 'topMuCp'];

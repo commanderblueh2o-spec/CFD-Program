@@ -43,7 +43,13 @@ check(/Coating — Viscosity/.test(cmp), 'settings diff names the viscosity chan
 const deltaRow = two ? page.locator('.cmp-t tr', { hasText: 'Dry stack, µm' }) : page.locator('.cmp-t tr').nth(1);
 const deltaText = (await deltaRow.locator('td').nth(3).textContent()).trim();
 check(/^−0\.\d+.*%$/.test(deltaText), `thinner film from lower viscosity shown as a negative delta (${deltaText})`);
-console.log('difference summary:', (await page.locator('.cmp > .hint').nth(2).textContent()).trim());
+const diffSummary = (await page.locator('.cmp > .hint').nth(2).textContent()).trim();
+console.log('difference summary:', diffSummary);
+if (two) {
+  // the base-coat change must show on the difference map (it maps the dry stack, not the top coat)
+  const mean = diffSummary.match(/on average ([+−])(\d*\.?\d+)/);
+  check(/final dry stack/.test(diffSummary) && mean && mean[1] === '−' && +mean[2] >= 0.02, `difference map compares the dry stack (base-coat change shows: ${mean ? mean[1] + mean[2] : '?'} µm on average)`);
+}
 await page.screenshot({ path: `${out}/cmp-1-results.png` });
 
 await page.click('[data-cmp=map]');
@@ -53,7 +59,7 @@ const box = await page.locator('#mapInner canvas').first().boundingBox();
 await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
 await page.waitForTimeout(150);
 const tip = (await page.locator('#mapInner .chart-tip').textContent()).trim();
-check(/vs A/.test(tip), `difference map hover: ${tip}`);
+check(/vs A/.test(tip) && (!two || /dry stack/.test(tip)), `difference map hover: ${tip}`);
 await page.screenshot({ path: `${out}/cmp-2-diffmap.png` });
 await page.click('#tabs button[data-tab=v3d]'); await page.waitForTimeout(400);
 await page.screenshot({ path: `${out}/cmp-3-diff3d.png` });

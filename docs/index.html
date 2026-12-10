@@ -5426,7 +5426,7 @@ const {  } = (() => {
 
 
 
-const VERSION = '0.24.2';
+const VERSION = '0.24.3';
 const $ = (s) => document.querySelector(s);
 const el = (tag, attrs = {}, html = '') => { const e = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (html) e.innerHTML = html; return e; };
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -5916,7 +5916,8 @@ function baseDry(fr, k) { const L = state.result.layers; return L && L.length &&
 function fieldValues(fr, key) {
   const res = state.result, n = fr.h.length, out = new Float32Array(n);
   if (key === 'diff') {
-    // final film of this run vs the final film of A (A keeps no frames), whatever frame is shown
+    // final dry coating of this run vs that of A (A keeps no frames), whatever frame is shown;
+    // the whole dry stack (base + top) for a two-coat run, so a base-coat change shows up too
     const d = finalDry(res), r = refDry(res), vm = res.geometry.voidMask;
     for (let k = 0; k < n; k++) out[k] = !r || (vm && vm[k]) ? NaN : d[k] - r[k];
     return out;
@@ -6125,8 +6126,8 @@ function updateViews() {
     for (let k = 0; k < bare.length; k++) if (bare[k]) { rgb[3 * k] = 0.50; rgb[3 * k + 1] = 0.52; rgb[3 * k + 2] = 0.56; }
     heatmap.set(res.geometry, vals, range, state.cmap, 'µm dry', marks, { rgb, describe: (k) => stateText(fr, k, bare) });
   } else if (state.field === 'diff') {
-    const d = finalDry(res), r = refDry(res);
-    heatmap.set(res.geometry, vals, range, 'diverge', 'µm', marks, { rgb: diffColors(vals, range[1]), describe: (k) => (isFinite(vals[k]) ? `<b>${vals[k] >= 0 ? '+' : ''}${fmt(vals[k])}</b> µm vs A<div class="muted">final dry film: this run ${fmt(d[k])} µm · A ${fmt(r[k])} µm</div>` : 'No reference data here (outside part A)') });
+    const d = finalDry(res), r = refDry(res), what = isStack(res) || refIsStack() ? 'dry stack' : 'dry film';
+    heatmap.set(res.geometry, vals, range, 'diverge', 'µm', marks, { rgb: diffColors(vals, range[1]), describe: (k) => (isFinite(vals[k]) ? `<b>${vals[k] >= 0 ? '+' : ''}${fmt(vals[k])}</b> µm vs A<div class="muted">final ${what}: this run ${fmt(d[k])} µm · A ${fmt(r[k])} µm</div>` : 'No reference data here (outside part A)') });
   } else heatmap.set(res.geometry, vals, range, state.cmap, fieldDef.unit, marks);
   $('#tlInfo').textContent = `${fmtTime(fr.t)} / ${fmtTime(res.frames[res.frames.length - 1].t)}`;
   $('#frame').value = Math.round(state.p * 100);
@@ -6265,6 +6266,8 @@ function snapshotOf(res) {
     id: res._id, name: runName(res.spec), when: new Date().toISOString(), spec: res.spec,
     geo: { Ni, Nj, L: geo.L, flat: !!geo.flat, s: Array.from(geo.s), voidMask: geo.voidMask ? Array.from(geo.voidMask) : null },
     dry: Array.from(dry, r4), axial: { s, mean },
+    // total dry coating for the difference map: the stack (base + top) of a two-coat run
+    stack: isStack(res) ? Array.from(finalDry(res), r4) : null,
     history: { t: H.map((h) => r4(h.t)), dry: H.map((h) => r4(h.dry * 1e6)) },
     metrics: { dry: m.dry, stack: m.stack ? { mean: m.stack.mean, p5: m.stack.p5, p95: m.stack.p95, cov: m.stack.cov } : null, coverage: m.coverage, cureMean: m.cureMean, cureOn: res._coat.cure.model !== 'none', zoneMm: m.zoneMm, defects: m.defects.map((d) => ({ severity: d.severity, title: d.title })) },
   };
@@ -6277,18 +6280,23 @@ function setRef(snap) {
   if (!snap && state.field === 'diff') { state.field = 'dry'; $('#field').value = 'dry'; }
   renderResultsPanel(); updateHistory(); updateViews();
 }
+// The difference map compares the total dry coating: the dry stack (base + top) for a two-coat run,
+// the dry film otherwise. (A snapshot pinned before v0.24.3 has no stack and falls back to its top coat.)
+function isStack(res) { return !!(res.layers && res.layers.length); }
+function refIsStack() { return !!(state.ref && state.ref.stack); }
 function refDry(res) {
   if (!state.ref || !res) return null;
-  if (res._refFor !== state.ref.id) { res._refDry = resampleField(state.ref.geo, state.ref.dry.map((v) => (v === null ? NaN : v)), res.geometry); res._refFor = state.ref.id; }
+  if (res._refFor !== state.ref.id) { res._refDry = resampleField(state.ref.geo, (state.ref.stack || state.ref.dry).map((v) => (v === null ? NaN : v)), res.geometry); res._refFor = state.ref.id; }
   return res._refDry;
 }
-function finalDry(res) { if (!res._finalDry) res._finalDry = fieldValues(res.frames[res.frames.length - 1], 'dry'); return res._finalDry; }
+function finalDry(res) { if (!res._finalDry) res._finalDry = fieldValues(res.frames[res.frames.length - 1], isStack(res) ? 'stack' : 'dry'); return res._finalDry; }
 function refreshFieldOptions() {
   const sel = $('#field'), keep = state.field;
   sel.innerHTML = '';
   const two = !!(state.result && state.result.layers && state.result.layers.length);
   const ok = (f) => (!f.needsRef || state.ref) && (!f.needsLayers || two);
-  for (const f of FIELDS) if (ok(f)) sel.append(el('option', { value: f.key }, esc(two && f.key === 'dry' ? 'Top coat dry film' : f.label)));
+  const lab = (f) => (two && f.key === 'dry' ? 'Top coat dry film' : (two || refIsStack()) && f.key === 'diff' ? 'Final dry stack − reference A' : f.label);
+  for (const f of FIELDS) if (ok(f)) sel.append(el('option', { value: f.key }, esc(lab(f))));
   sel.value = FIELDS.some((f) => f.key === keep && ok(f)) ? keep : 'state';
   state.field = sel.value;
 }
@@ -6357,7 +6365,8 @@ function compareHTML(res) {
   const p = (v) => (v * 100).toFixed(v > 0.995 && v < 1 ? 1 : 0);
   // difference map over this run's evaluation zone
   const fr = res.frames[res.frames.length - 1], d = fieldValues(fr, 'diff'), geo = res.geometry, z = m.zoneMm || [0, geo.L * 1e3];
-  const tol = Math.max(0.01, 0.05 * (ma.dry.mean || 0));
+  const tol = Math.max(0.01, 0.05 * ((ma.stack && A.stack ? ma.stack.mean : ma.dry.mean) || 0));
+  const what = isStack(res) || refIsStack() ? 'dry stack' : 'dry film';
   const st = diffStats(d, geo.area, (k) => { const s = geo.s[Math.floor(k / geo.Nj)] * 1e3; return s >= z[0] && s <= z[1]; }, tol);
   const sameGrid = A.geo.Ni === geo.Ni && A.geo.Nj === geo.Nj && Math.abs(A.geo.L - geo.L) < 1e-9;
   const diffs = describeDiffs(A.spec, res.spec);
@@ -6375,7 +6384,7 @@ function compareHTML(res) {
       ${cureOn ? row('Cured', (ma.cureMean * 100).toFixed(0) + '%', (m.cureMean * 100).toFixed(0) + '%', delta(m.cureMean * 100, ma.cureMean * 100, 0, ' pt')) : ''}
       ${row('Critical / warn', fd(ma.defects), fd(m.defects), '')}
     </table>
-    ${isFinite(st.mean) ? `<div class="hint">Difference map (evaluation zone): on average ${st.mean >= 0 ? '+' : '−'}${fmt(Math.abs(st.mean))} µm, RMS ${fmt(st.rms)} µm; thicker on ${(st.thicker * 100).toFixed(0)}% and thinner on ${(st.thinner * 100).toFixed(0)}% of the area (by more than ${fmt(tol)} µm). Largest change ${st.maxAbs >= 0 ? '+' : '−'}${fmt(Math.abs(st.maxAbs))} µm${at}.${sameGrid ? '' : ' Grids differ: A is compared at the same distance s from the top of the part.'}</div>` : '<div class="hint">The parts do not overlap, so no difference map.</div>'}
+    ${isFinite(st.mean) ? `<div class="hint">Difference map of the final ${what} (evaluation zone): on average ${st.mean >= 0 ? '+' : '−'}${fmt(Math.abs(st.mean))} µm, RMS ${fmt(st.rms)} µm; thicker on ${(st.thicker * 100).toFixed(0)}% and thinner on ${(st.thinner * 100).toFixed(0)}% of the area (by more than ${fmt(tol)} µm). Largest change ${st.maxAbs >= 0 ? '+' : '−'}${fmt(Math.abs(st.maxAbs))} µm${at}.${sameGrid ? '' : ' Grids differ: A is compared at the same distance s from the top of the part.'}</div>` : '<div class="hint">The parts do not overlap, so no difference map.</div>'}
     <div class="cmp-btns"><button class="btn small" type="button" data-cmp="map">Show difference map</button><button class="btn small" type="button" data-cmp="pin">Make this run A</button><button class="linkbtn" type="button" data-cmp="clear">Clear A</button></div>
     <h4>Settings changed (A → this run)</h4>
     ${diffs.length ? `<table class="kv diff">${diffs.slice(0, 8).map(dl).join('')}</table>${diffs.length > 8 ? `<details class="adv"><summary>${diffs.length - 8} more</summary><table class="kv diff">${diffs.slice(8).map(dl).join('')}</table></details>` : ''}` : '<div class="hint">Same settings as A.</div>'}
