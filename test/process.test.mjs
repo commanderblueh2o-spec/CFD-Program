@@ -331,6 +331,30 @@ test('two-coat process: the basecoat is frozen as its own layer and the topcoat 
   return `base ${Lb.dry.mean.toFixed(1)} µm vs Bretherton ${(hBase * 1e6).toFixed(1)} µm; top ${(two.metrics.wet.mean).toFixed(1)} µm vs ${(hTop * 1e6).toFixed(1)} µm; topcoat θ on the base ${(thTop * 180 / Math.PI).toFixed(0)}° (on glass ${(contactAngleOWRK(SUBSTRATES.glass, cTop) * 180 / Math.PI).toFixed(0)}°)`;
 });
 
+test('mass balance closes: pumped = evaporated + pumped out/dripped + left on the part (SAICCS fill/withdraw, two-coat, vacuum)', () => {
+  // every step (outside the fill/dwell, whose column is held by the pump) the books must close,
+  // including the column still in the bore. Before v0.24.4 the film draining back into the
+  // withdrawn column vanished (~2.1 µL per SAICCS fill) and the vacuum stage booked nothing.
+  const out = [];
+  for (const id of ['saiccs_ha_heated', 'saiccs_pud_ha', 'cartridge_vacuum']) {
+    let worst = 0;
+    const colV = (ctx) => [ctx._fill && ctx._fill.plug, ctx.plug, ctx._plug].reduce((v, p) => v + (p && !p.done ? p.V : 0), 0);
+    const r = simulate(getPreset(id), { onStepDebug(s, ctx) {
+      const F = ctx._fill;
+      if (F && ['prime', 'fill', 'dwell'].includes(F.phase)) return;
+      const S = ctx.fs.stats;
+      worst = Math.max(worst, Math.abs(S.deposited - S.evaporated - S.dripped - ctx.fs.volume() - colV(ctx)) * 1e9);
+    } });
+    const m = r.metrics.massBalance;
+    const gap = m.deposited_uL - m.evaporated_uL - m.dripped_uL - m.film_uL;
+    assert(m.deposited_uL > 100, `${id}: the pumped column is booked (${m.deposited_uL.toFixed(1)} µL)`);
+    assert(Math.abs(gap) < 1e-4 * m.deposited_uL, `${id}: final gap ${gap.toFixed(3)} µL of ${m.deposited_uL.toFixed(0)} µL`);
+    assert(worst < 1e-3 * m.deposited_uL, `${id}: worst gap during the run ${worst.toFixed(3)} µL`);
+    out.push(`${id} gap ${gap.toFixed(3)} µL (worst ${worst.toFixed(3)}) of ${m.deposited_uL.toFixed(0)} µL`);
+  }
+  return out.join('; ');
+});
+
 test('coating draining to a bevelled tip pools there; bevel jets above the capillary hold blow it out', () => {
   const mk = (jet) => ({
     geometry: { type: 'catheter', length: 20, od: 2.2, id: 1.4, tipBevelDeg: 45 }, surface: 'inner', substrate: 'glass', coating: 'silicone_oil_350', coatingOverrides: { ...oil, mu0: 0.05 },

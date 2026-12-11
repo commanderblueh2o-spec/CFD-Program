@@ -327,7 +327,9 @@ function managePlug(ctx, st) {
     ctx.plug = new Plug(ctx, dir > 0 ? a : b, dir, Math.abs(ctx.cumA(b) - ctx.cumA(a)));
     ctx.plug.maxSpeed = 0; ctx.plug.formed = fs.t;
   }
-  if (!ctx.plug) detectBridge(ctx, air, gS);
+  // inflow into cells held by a stage (bath, fill column, vacuum plug) is that stage's own
+  // business; a plug bridging later must not inherit it
+  if (!ctx.plug) { fs.maskInflow = 0; detectBridge(ctx, air, gS); }
   const plug = ctx.plug;
   if (!plug) return;
   // liquid draining into the plug from the film joins it
@@ -616,14 +618,20 @@ function plugStep(ctx, plug, dt, drive) {
     plug.hDep = hB;
     let used = 0;
     if (i1 !== i0) {
-      const step = plug.dir;
+      const step = plug.dir, laid = [];
       for (let i = i0; i !== i1; i += step) {
         for (let j = 0; j < geo.Nj; j++) {
           const k = i * geo.Nj + j;
           if (fs.mask[k] === 2) continue;
           if (fs.mask[k] === 0) plug.V += fs.h[k] * geo.area[k]; // film already there joins the plug
-          fs.mask[k] = 0; freshLiquid(ctx, k, hB); used += fs.h[k] * geo.area[k];
+          fs.mask[k] = 0; freshLiquid(ctx, k, hB); used += fs.h[k] * geo.area[k]; laid.push(k);
         }
+      }
+      // the column cannot leave more film than it holds (last rows of a bevelled tip, where the
+      // held part of the section is small): thin what it lays down to what is left
+      if (used > plug.V && used > 0) {
+        const f = Math.max(plug.V, 0) / used; used = 0;
+        for (const k of laid) { freshLiquid(ctx, k, f * fs.h[k]); used += fs.h[k] * geo.area[k]; }
       }
     }
     // swept volume from rear motion is pushed forward; deposited film is lost from plug
@@ -642,6 +650,8 @@ function plugStep(ctx, plug, dt, drive) {
   const a = Math.min(plug.rear, sf2), b = Math.max(plug.rear, sf2);
   const mu2 = mu;
   const hFix = Math.max(plug.hDep || brethertonFilm(geo.rHyd[iR], mu2, 1e-4, gamma), 4 * fs.hp);
+  const left = [];
+  let leftV = 0;
   for (let i = 0; i < geo.Ni; i++) {
     const inside = !plug.done && geo.s[i] >= a && geo.s[i] <= b;
     for (let j = 0; j < geo.Nj; j++) {
@@ -651,9 +661,16 @@ function plugStep(ctx, plug, dt, drive) {
         // a cell newly covered by the plug: its film joins the plug
         if (fs.mask[k] === 0) plug.V += fs.h[k] * geo.area[k];
         fs.mask[k] = 1; fs.hFix[k] = hFix; fs.h[k] = hFix; fs.m[k] = hFix * ctx.coat.solids; fs.alpha[k] = 0;
-      } else if (fs.mask[k] === 1) { fs.mask[k] = 0; plug.V -= fs.h[k] * geo.area[k]; } // film left where the plug withdrew
+      } else if (fs.mask[k] === 1) { fs.mask[k] = 0; left.push(k); leftV += fs.h[k] * geo.area[k]; } // film left where the plug withdrew
     }
   }
+  // (at most what the plug still holds: the last row at a bevelled tip is left with the plug's
+  // remainder, not the held cells' placeholder film)
+  if (leftV > Math.max(plug.V, 0) && leftV > 0) {
+    const f = Math.max(plug.V, 0) / leftV; leftV = 0;
+    for (const k of left) { const fr = fs.h[k] > 0 ? fs.m[k] / fs.h[k] : ctx.coat.solids; fs.h[k] = Math.max(f * fs.h[k], fs.hp); fs.m[k] = fs.h[k] * fr; leftV += fs.h[k] * geo.area[k]; }
+  }
+  plug.V -= leftV;
 }
 
 // Fill, dwell & withdraw (SAICCS insertion): coating is pumped into one opening while a
@@ -685,6 +702,12 @@ STAGES.fill = {
   hook(ctx, st, tl) {
     const { geo, fs } = ctx;
     const F = ctx._fill;
+    // film that drained back into the held cells since the last step: during the withdraw it
+    // joins the pumped column and leaves with it (it used to vanish, ~2 µL per SAICCS fill);
+    // while the bore is being filled the column's volume is set by the pump, so film merging
+    // into it is pumped liquid the pump did not have to deliver
+    const inflow = fs.maskInflow || 0; fs.maskInflow = 0;
+    if (!F.plug) fs.stats.deposited -= inflow;
     const tFill0 = F.primeT, tDwell0 = tFill0 + F.fillT, tWd0 = tDwell0 + st.dwellS;
     const markFilled = (sLiquid) => {
       // cells under liquid are held full; everything they cover is wetted
@@ -693,8 +716,14 @@ STAGES.fill = {
         for (let j = 0; j < geo.Nj; j++) {
           const k = i * geo.Nj + j;
           if (fs.mask[k] === 2) continue;
-          if (under) { fs.mask[k] = 1; fs.hFix[k] = Math.max(fs.hp * 8, 0.02 * geo.rHyd[i]); fs.h[k] = fs.hFix[k]; fs.m[k] = fs.h[k] * ctx.coat.solids; fs.alpha[k] = 0; fs.wetted[k] = 1; }
-          else if (fs.mask[k] === 1) fs.mask[k] = 0;
+          if (under) {
+            // film the rising column swallows is part of the pumped volume, not extra liquid
+            if (fs.mask[k] === 0) fs.stats.deposited -= (fs.h[k] - fs.hp) * geo.area[k];
+            fs.mask[k] = 1; fs.hFix[k] = Math.max(fs.hp * 8, 0.02 * geo.rHyd[i]); fs.h[k] = fs.hFix[k]; fs.m[k] = fs.h[k] * ctx.coat.solids; fs.alpha[k] = 0; fs.wetted[k] = 1;
+          } else if (fs.mask[k] === 1) {
+            // the primed film left on the wall above the liquid came through the pump too
+            fs.mask[k] = 0; fs.stats.deposited += (fs.h[k] - fs.hp) * geo.area[k];
+          }
         }
       }
     };
@@ -738,6 +767,7 @@ STAGES.fill = {
     }
     const plug = F.plug;
     if (!plug.done) {
+      plug.V = Math.max(0, plug.V + inflow);
       const before = plug.exited;
       plugStep(ctx, plug, fs.dt, () => 1);
       fs.stats.dripped += Math.max(0, plug.exited - before);
@@ -776,6 +806,7 @@ STAGES.vacuum = {
     const plug = new Plug(ctx, rear, dir, V);
     plug.maxSpeed = (st.maxSpeedMmS || 0) * 1e-3;
     ctx._plug = plug;
+    fs.stats.deposited += V; // the coating column drawn into the lumen
     // filled cells: wet with fresh coating
     for (let i = 0; i < geo.Ni; i++) {
       const inFill = fromStart ? geo.s[i] <= fill : geo.s[i] >= geo.L - fill;
@@ -794,7 +825,13 @@ STAGES.vacuum = {
     const plug = ctx._plug;
     if (!plug) return;
     if (!plug.done) {
+      // film draining back into the column joins it (it used to vanish from the mass balance)
+      plug.V = Math.max(0, plug.V + (fs.maskInflow || 0)); fs.maskInflow = 0;
+      const before = plug.exited;
       plugStep(ctx, plug, fs.dt, this.drive(ctx, st));
+      // liquid pulled out of the far opening (or left in the plug when it clears) goes to the pump
+      fs.stats.dripped += Math.max(0, plug.exited - before) + (plug.done ? Math.max(0, plug.V) : 0);
+      if (plug.done) plug.V = 0;
       ctx.aux = { meniscus: plug.rear, front: plug.front(), speed: plug.speed };
       if (plug.stuck && tl > 30) { ctx.warnings.push('Vacuum too weak to overcome capillary/gravity forces: the lumen stays filled.'); plug.done = true; }
       return;
@@ -968,6 +1005,7 @@ export function simulate(spec, cb = {}) {
     applyEnv(ctx, st, fs.t);
     lumenEvapFactor(ctx, false);
     ctx._stageDone = false; ctx.aux = {};
+    fs.maskInflow = 0; // each stage collects the film draining into the cells it holds
     const tStart = fs.t;
     const info = impl.setup(ctx, st) || { duration: 0 };
     fs.env.airU = Math.max(info.airU || 0, st.ambientAir || 0);

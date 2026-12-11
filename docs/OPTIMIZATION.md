@@ -54,6 +54,25 @@ Points not applied (they need a decision from the owner):
 
 **Owner decisions:** (0, night 8) about two thirds of the remaining stack variance is the first ~4 mm below the proximal opening (the film drains from the open upper edge before it sets; beyond it the applied stack's CoV is 7.7%): is that end of the loading chamber part of the surface that matters, or should the evaluation zone start lower? And is a ~1000 cP HA lot practical (12.9% / worst 14.3% at the same 10 cP PUD and build, vs 14.8% / 16.5%)? (Night 9: with **both** a ~20 cP PUD and a ~900 cP HA, 11.1% / worst 12.2%.) (1) a thicker PUD basecoat (20 cP, still in the stated 1–20 cP range) gives the same stack build at 12.8% instead of 16.9%: the base viscosity only sets the base film build (at fixed other settings, 10 → 20 cP takes the stack 1.78 → 2.23 µm while its CoV stays 11.7–12.8%); is a ~20 cP PUD acceptable? (2) What dry thickness does the stack need? About 1.8 µm with the 10 cP PUD gives ~12%.
 
+## 2026-12-11 — night 10: mass balance closed; candidate points re-scored (15 whole-process runs, ≈ 1 min on 2 workers)
+
+Health check green (core 27/27, process 25/25, every preset < 60 s; `saiccs_pud_ha` 2.20 µm at 14.8%). Still no owner decisions, so tonight traced the ~2 µL that had been missing from the SAICCS mass balance since night 4 (463.6 pumped − 23.9 evaporated − 437.0 dripped − 0.55 left = 2.08 µL), since the optimizer's drip and tip-pool bookkeeping rests on it.
+
+Cause (found by checking the balance every step, including the liquid column still in the bore): film behind the withdrawing meniscus drains back into the column (physically right: the Bretherton film relaxes into the meniscus), and the solver collected that flow in `fs.maskInflow`, but only bridged plugs ever added it to their volume; the fill-stage and vacuum columns did not, so ~0.14 µL/s simply vanished during the 18 s pumped withdraw. Three smaller items: the primed wall film above the rising level during filling was created from the held state without being booked (its evaporation was over-counted), the last rows of the bevelled tip received more film than the column still held (the last row kept the held 20 µm placeholder film), and the vacuum stage booked neither its column nor what it pumped out.
+
+| Preset | Gap before | Gap now | Films |
+|---|---|---|---|
+| `saiccs_ha_heated` | 2.08 µL | 0.005 µL (worst during the run 0.07) | unchanged (max 4.01 → 4.00 µm) |
+| `saiccs_pud_ha` (top-coat books) | 0.85 µL | 0.02 µL | stack CoV 14.8 → 14.9% |
+| `cartridge_vacuum` | not booked (deposited 0) | 0.0002 µL | CoV 52 → 45%: no 13 µm tip-row film from nothing |
+| `catheter_lumen_dip` | — | — | CoV 14 → 13%: the held column no longer loses 0.6 µL of stale bath inflow |
+
+Re-scored with `robust-search --runs 0` (nominal + four pump+lot corners, ns = 120): applied preset 14.9% / worst 16.5%; PUD 10 cP + HA 1000 cP 12.9% / 14.4%; PUD 19.5 cP + HA 895 cP 11.1% / 12.2%. The ranking and the numbers in the owner's menu above stand.
+
+### Next
+- Owner: (a) does the first ~3–4 mm below the proximal opening matter? (b) a ~20 cP PUD, (c) a more viscous HA (~900–1000 cP, with its real solids), (d) the required dry stack and the tip-jet flow limit. Each accepted option has its point ready: (b) 12.8%, (c) 12.9%, (b)+(c) 11.1%.
+- Small: a 0.16 µL (0.04%) transient in the middle of the vacuum pull that closes by its end.
+
 ## 2026-12-10 — night 9: both owner options together (20 cP PUD + viscous HA); stack difference map (≈ 205 whole-process runs, ≈ 8 min on 2 workers)
 
 Health check green (core 27/27, process 25/25, every preset < 60 s; `saiccs_pud_ha` 2.20 µm at 14.8%, unchanged). No owner decisions yet, so tonight answered "what if the owner accepts **both** open options" — a ~20 cP PUD (night 4) and a more viscous HA (night 8) — so the menu the owner chooses from is complete.
